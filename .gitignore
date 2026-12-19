@@ -1,0 +1,12 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+installer/target/
+dist/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lunar Installer
+Comment=Install Lunar Launcher and Lunar Keyboard on your Android TV box over the network
+Exec=lunar-installer
+Icon=dev.lunar.installer
+Terminal=false
+Categories=Utility;
+StartupWMClass=dev.lunar.installer

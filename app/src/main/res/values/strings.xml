@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lunar Launcher</string>
+    <string name="accessibility_service_label">Lunar Launcher for Android</string>
+    <string name="accessibility_service_description">Optional fallback for APK-only installs where Lunar Launcher cannot be set as the default Home app (for example, without ADB). When enabled, Lunar Launcher catches the stock TV launcher and the remote\u2019s Home button. Not needed when set up with the ADB installer script.</string>
+</resources>

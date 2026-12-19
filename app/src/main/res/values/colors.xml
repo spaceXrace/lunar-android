@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lunar_background">#0A0F1E</color>
+    <color name="lunar_ink">#EEEEEE</color>
+    <color name="lunar_ink_secondary">#AAAAAA</color>
+    <color name="lunar_accent">#40C4FF</color>
+</resources>

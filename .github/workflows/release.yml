@@ -1,0 +1,251 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (for example 1.0.0)'
+        required: false
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android-apk:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          VER="${VER#v}"
+          if [ -z "$VER" ]; then
+            VER="1.0.0"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Release version: $VER"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode release keystore
+        shell: bash
+        env:
+          LUNAR_KEYSTORE_BASE64: ${{ secrets.LUNAR_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$LUNAR_KEYSTORE_BASE64" ]; then
+            echo "$LUNAR_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/lunar-release.keystore"
+            echo "LUNAR_KEYSTORE_PATH=$RUNNER_TEMP/lunar-release.keystore" >> "$GITHUB_ENV"
+          else
+            echo "No LUNAR_KEYSTORE_BASE64 secret set; building with default signing config."
+          fi
+
+      - name: Build release APK
+        shell: bash
+        env:
+          VER: ${{ steps.version.outputs.version }}
+          LUNAR_KEYSTORE_PASSWORD: ${{ secrets.LUNAR_KEYSTORE_PASSWORD }}
+          LUNAR_KEY_ALIAS: ${{ secrets.LUNAR_KEY_ALIAS }}
+          LUNAR_KEY_PASSWORD: ${{ secrets.LUNAR_KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease -PversionName="$VER" -PversionCode="${GITHUB_RUN_NUMBER}" --no-daemon
+
+      - name: Collect APK
+        shell: bash
+        env:
+          VER: ${{ steps.version.outputs.version }}
+        run: |
+          APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*unsigned*' | head -n 1)"
+          if [ -z "$APK" ]; then
+            APK="$(find app/build/outputs/apk/release -maxdepth 1 -name 'app-release.apk' | head -n 1)"
+          fi
+          if [ -z "$APK" ]; then
+            echo "No release APK found" >&2
+            ls -la app/build/outputs/apk/release || true
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$APK" "dist/lunar-launcher-${VER}.apk"
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lunar-launcher-${{ steps.version.outputs.version }}
+          path: dist/lunar-launcher-${{ steps.version.outputs.version }}.apk
+          if-no-files-found: error
+
+  desktop-installer:
+    name: Desktop installer (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+    defaults:
+      run:
+        shell: bash
+        working-directory: installer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        working-directory: .
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          VER="${VER#v}"
+          if [ -z "$VER" ]; then
+            VER="1.0.0"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Release version: $VER"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: installer
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libx11-dev libwayland-dev pkg-config
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build Linux packages
+        if: matrix.platform == 'linux'
+        env:
+          VER: ${{ steps.version.outputs.version }}
+        run: |
+          cargo build --release --locked
+          ./packaging/linux-package.sh "$VER" target/release/lunar-installer
+          ls -la release
+
+      - name: Build Windows package
+        if: matrix.platform == 'windows'
+        env:
+          VER: ${{ steps.version.outputs.version }}
+          RUSTFLAGS: '-C target-feature=+crt-static'
+        run: |
+          cargo build --release --locked
+          mkdir -p release
+          EXE="release/Lunar-Installer-${VER}-windows-x64.exe"
+          cp target/release/lunar-installer.exe "$EXE"
+          if command -v zip >/dev/null 2>&1; then
+            (cd release && zip -j "Lunar-Installer-${VER}-windows-x64.zip" "Lunar-Installer-${VER}-windows-x64.exe")
+          else
+            powershell -NoProfile -Command "Compress-Archive -Path '$EXE' -DestinationPath 'release/Lunar-Installer-${VER}-windows-x64.zip' -Force"
+          fi
+          ls -la release
+
+      - name: Build macOS packages
+        if: matrix.platform == 'macos'
+        env:
+          VER: ${{ steps.version.outputs.version }}
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          ./packaging/macos-bundle.sh "$VER" x64 target/x86_64-apple-darwin/release/lunar-installer
+          cargo build --release --locked --target aarch64-apple-darwin
+          ./packaging/macos-bundle.sh "$VER" arm64 target/aarch64-apple-darwin/release/lunar-installer
+          ls -la release
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lunar-Installer-${{ matrix.platform }}
+          path: |
+            installer/release/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [android-apk, desktop-installer]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          VER="${VER#v}"
+          if [ -z "$VER" ]; then
+            VER="1.0.0"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Release version: $VER"
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          cd dist
+          ls -la
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ steps.version.outputs.version }}
+        run: |
+          TAG="v${VER}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Lunar ${VER}" --generate-notes
+          fi
+          shopt -s nullglob
+          files=( dist/* )
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No release files found" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
+          gh release view "$TAG" --json url,assets --jq '{url: .url, assets: [.assets[].name]}'
