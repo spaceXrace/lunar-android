@@ -325,6 +325,77 @@ fn home_verification_accepts_resolve_activity_output() {
 }
 
 #[test]
+fn stock_launcher_priority_enables_home_accessibility_override() {
+    let services = Rc::new(RefCell::new("com.example.other/.Service".to_string()));
+    let enabled = Rc::new(RefCell::new("0".to_string()));
+    let services_state = Rc::clone(&services);
+    let enabled_state = Rc::clone(&enabled);
+    let mut adb = FakeAdb::new(move |command| match command {
+        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "dumpsys package dev.lunar.launcher" => {
+            "Packages:\n  Package [dev.lunar.launcher]\n    versionName=0.1\n".to_string()
+        }
+        "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity" => {
+            "Success".to_string()
+        }
+        "cmd role add-role-holder --user 0 android.app.role.HOME dev.lunar.launcher" => {
+            String::new()
+        }
+        "cmd shortcut get-default-launcher" => {
+            "Launcher: ComponentInfo{dev.lunar.launcher/dev.lunar.launcher.MainActivity}\nSuccess"
+                .to_string()
+        }
+        "cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME" => {
+            "priority=2 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.google.android.tvlauncher/.MainActivity".to_string()
+        }
+        "settings get secure enabled_accessibility_services" => services_state.borrow().clone(),
+        "settings get secure accessibility_enabled" => enabled_state.borrow().clone(),
+        cmd if cmd.starts_with("settings put secure enabled_accessibility_services ") => {
+            *services_state.borrow_mut() = cmd
+                .trim_start_matches("settings put secure enabled_accessibility_services ")
+                .to_string();
+            String::new()
+        }
+        "settings put secure accessibility_enabled 1" => {
+            *enabled_state.borrow_mut() = "1".to_string();
+            String::new()
+        }
+        "settings get secure default_input_method" => {
+            "dev.lunar.keyboard/.LunarImeService".to_string()
+        }
+        "am start -n dev.lunar.launcher/.MainActivity" => "Starting".to_string(),
+        _ => String::new(),
+    });
+    let launcher = launcher_apk();
+    let keyboard = keyboard_apk();
+    let (result, stages, logs) = run_install(
+        &mut adb,
+        &launcher,
+        Some(&keyboard),
+        InstallOptions::default(),
+    );
+    let report = result.expect("install succeeds with fallback");
+    assert!(report.home.ok);
+    assert_eq!(report.home.detail.as_deref(), Some("Home button override"));
+    assert!(report.warnings.is_empty(), "unexpected warnings: {:?}", report.warnings);
+    assert!(stages.contains(&(InstallStageId::Home, StageStatus::Done)));
+    assert_eq!(
+        services.borrow().as_str(),
+        "com.example.other/.Service:dev.lunar.launcher/dev.lunar.launcher.service.HomeAccessibilityService"
+    );
+    assert_eq!(enabled.borrow().as_str(), "1");
+    assert!(logs.iter().any(|line| line.contains(
+        "Enabled Lunar Home-button accessibility override"
+    )));
+    assert!(logs.iter().any(|line| line.contains(
+        "resolved home activity: com.google.android.tvlauncher/.MainActivity"
+    )));
+    assert!(adb.commands.iter().any(|cmd| cmd
+        == "settings put secure enabled_accessibility_services com.example.other/.Service:dev.lunar.launcher/dev.lunar.launcher.service.HomeAccessibilityService"));
+}
+
+#[test]
 fn delivered_running_instance_counts_as_launched() {
     let mut adb = FakeAdb::new(|command| match command {
         "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),

@@ -35,7 +35,7 @@ Each APK is verified against its published SHA-256 when available, then:
 - push to `/data/local/tmp/lunar-launcher.apk` (and `/data/local/tmp/lunar-keyboard.apk` when selected) via ADB sync
 - `pm install -r -g`
 - grant `READ_TV_LISTINGS` to `dev.lunar.launcher` and `RECORD_AUDIO` to `dev.lunar.keyboard`
-- optionally set Home (`set-home-activity --user 0`, role-holder fallback, verified via default launcher / resolved HOME activity)
+- optionally set Home (`set-home-activity --user 0`, role-holder fallback, verified via the resolved HOME activity; if the stock Android TV launcher still outranks Lunar, enables Lunar's Home-button accessibility override)
 - enable and set Lunar Keyboard (`ime enable` / `ime set` `dev.lunar.keyboard/.LunarImeService`)
 - ensure a backup Home launcher stays enabled before selecting Lunar as Home
 - launch Lunar Launcher, clean up temp APKs, refresh version, report any finishing warnings
@@ -126,7 +126,7 @@ It stores `adbkey.pk8` (the generated 2048-bit RSA debugging key; an existing PE
 `cargo test` runs the unit and integration suites:
 
 - **ADB protocol** (`tests/adb_tcp.rs`, `src/key.rs`): packet framing; AUTH token → RSA signature → public key flow against a fake daemon; shell stream OPEN/OKAY/WRTE/CLSE; direct-CNXN no-auth path; refused/cancelled/rejected errors; key generation, persistence, PEM loading, Android public-key blob layout, and RSA signature verification.
-- **Install pipeline** (`tests/install.rs`): happy path with Lunar Launcher + Lunar Keyboard, missing keyboard rejection, push bytes/mode/paths, cleanup, signature-mismatch message, Home warning continuation, keyboard failure warning continuation, running-instance launch detection, skipped options, device prop/dumpsys parsing, backup-Home enablement, safe Home restore, and uninstall ordering/refusal without a fallback launcher.
+- **Install pipeline** (`tests/install.rs`): happy path with Lunar Launcher + Lunar Keyboard, missing keyboard rejection, push bytes/mode/paths, cleanup, signature-mismatch message, Home warning continuation, stock-launcher-priority Home override fallback, keyboard failure warning continuation, running-instance launch detection, skipped options, device prop/dumpsys parsing, backup-Home enablement, safe Home restore, and uninstall ordering/refusal without a fallback launcher.
 - **Network** (`tests/network.rs`): IPv4/IPv6/host:port parsing, /24 scan candidate generation, small subnet handling, port probing against local sockets, explicit local scan.
 - **Release** (`src/release.rs`): asset selection, digest parsing, distinct launcher/keyboard cache names, local HTTP download with progress, SHA-256 check, cache reuse/corruption, local APK validation.
 

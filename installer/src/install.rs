@@ -2,8 +2,9 @@ use serde::Serialize;
 
 use crate::adb::{AdbError, AdbTransport};
 use crate::constants::{
-    DEVICE_KEYBOARD_APK_PATH, DEVICE_LAUNCHER_APK_PATH, FALLBACK_LAUNCHERS, HOME_ACTIVITY, IME_ID,
-    KEYBOARD_PACKAGE, KEYBOARD_PERMISSIONS, LAUNCHER_PACKAGE, LAUNCHER_PERMISSIONS, MIN_SDK,
+    DEVICE_KEYBOARD_APK_PATH, DEVICE_LAUNCHER_APK_PATH, FALLBACK_LAUNCHERS,
+    HOME_ACCESSIBILITY_SERVICE, HOME_ACTIVITY, IME_ID, KEYBOARD_PACKAGE, KEYBOARD_PERMISSIONS,
+    LAUNCHER_PACKAGE, LAUNCHER_PERMISSIONS, MIN_SDK,
 };
 use crate::util::format_bytes;
 
@@ -133,6 +134,80 @@ const HOME_QUERY_COMMAND: &str =
     "cmd package query-activities --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME";
 const HOME_RESOLVE_COMMAND: &str =
     "cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME";
+const ENABLED_A11Y_SERVICES_SETTING: &str =
+    "settings get secure enabled_accessibility_services";
+const A11Y_ENABLED_SETTING: &str = "settings get secure accessibility_enabled";
+
+/// On Android TV the stock launcher often has a higher HOME priority, so
+/// `set-home-activity` / the HOME role can succeed while HOME still resolves to
+/// the stock launcher. The resolved HOME activity is authoritative; the
+/// shortcut default-launcher helper can report the role holder instead.
+fn home_switch_confirmed(package: &str, launcher: &str, resolved: &str) -> bool {
+    let resolved = resolved.trim();
+    if !resolved.is_empty() {
+        return resolved.contains(package);
+    }
+    launcher.contains(package)
+}
+
+fn parse_a11y_services(value: &str) -> Vec<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return Vec::new();
+    }
+    let mut services: Vec<String> = Vec::new();
+    for service in trimmed.split(':').map(str::trim).filter(|s| !s.is_empty()) {
+        if !services.iter().any(|existing| existing == service) {
+            services.push(service.to_string());
+        }
+    }
+    services
+}
+
+/// Enables Lunar's accessibility service so the remote's Home key and any
+/// stock launcher window are redirected to Lunar even when the TV refuses to
+/// make Lunar the resolved HOME activity. Existing enabled services are kept.
+fn enable_home_accessibility_override<T: AdbTransport + ?Sized>(
+    adb: &mut T,
+    on_log: &mut dyn FnMut(&str),
+) -> bool {
+    let current = adb
+        .shell(ENABLED_A11Y_SERVICES_SETTING)
+        .unwrap_or_default();
+    let mut services = parse_a11y_services(&current);
+    if !services
+        .iter()
+        .any(|service| service == HOME_ACCESSIBILITY_SERVICE)
+    {
+        services.push(HOME_ACCESSIBILITY_SERVICE.to_string());
+    }
+    let joined = services.join(":");
+    let put_services = format!(
+        "settings put secure enabled_accessibility_services {joined}"
+    );
+    if let Err(error) = adb.shell(&put_services) {
+        on_log(&format!("enable Home accessibility service: {error}"));
+        return false;
+    }
+    if let Err(error) = adb.shell("settings put secure accessibility_enabled 1") {
+        on_log(&format!("enable accessibility: {error}"));
+        return false;
+    }
+    let verified_services = adb
+        .shell(ENABLED_A11Y_SERVICES_SETTING)
+        .unwrap_or_default();
+    let verified_enabled = adb.shell(A11Y_ENABLED_SETTING).unwrap_or_default();
+    let enabled = verified_enabled.trim() == "1"
+        && parse_a11y_services(&verified_services)
+            .iter()
+            .any(|service| service == HOME_ACCESSIBILITY_SERVICE);
+    if enabled {
+        on_log("Enabled Lunar Home-button accessibility override (stock launcher outranks third-party HOME).");
+    } else {
+        on_log("Home-button accessibility override could not be verified.");
+    }
+    enabled
+}
 
 pub fn launcher_display_name(package: &str) -> &str {
     match package {
@@ -329,7 +404,7 @@ pub fn restore_home<T: AdbTransport + ?Sized>(
             .trim();
         on_log(&format!("resolved home activity: {last}"));
     }
-    let chosen = launcher.contains(&package) || resolved.contains(&package);
+    let chosen = home_switch_confirmed(&package, &launcher, &resolved);
     if !chosen {
         let mut detail = String::new();
         if !launcher.trim().is_empty() {
@@ -829,7 +904,6 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
         if !launcher.trim().is_empty() {
             on_log(&format!("default launcher: {}", launcher.trim()));
         }
-        let chosen = launcher.contains(LAUNCHER_PACKAGE) || resolved.contains(LAUNCHER_PACKAGE);
         if !resolved.trim().is_empty() {
             let last = resolved
                 .lines()
@@ -839,9 +913,18 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
                 .trim();
             on_log(&format!("resolved home activity: {last}"));
         }
+        let mut chosen = home_switch_confirmed(LAUNCHER_PACKAGE, &launcher, &resolved);
+        let mut accessibility_override = false;
+        if !chosen {
+            on_log("Home role change didn't update the resolved Home activity; enabling Lunar Home-button override.");
+            accessibility_override = enable_home_accessibility_override(adb, on_log);
+            chosen = accessibility_override;
+        }
 
         report.home.ok = chosen;
-        report.home.detail = Some(if chosen {
+        report.home.detail = Some(if chosen && accessibility_override {
+            "Home button override".to_string()
+        } else if chosen {
             "Default Home".to_string()
         } else if let Some(text) = first_output {
             text
@@ -851,7 +934,11 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
         if chosen {
             on_stage(
                 InstallStageId::Home,
-                StageUpdate::done(Some("Home launcher".to_string())),
+                StageUpdate::done(Some(if accessibility_override {
+                    "Home button override".to_string()
+                } else {
+                    "Home launcher".to_string()
+                })),
             );
         } else {
             let warning = "Lunar Launcher was installed, but it couldn't be set as Home automatically. On the Android box, open Settings → Apps → Default apps (or press Home) and choose Lunar Launcher.".to_string();

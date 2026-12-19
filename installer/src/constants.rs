@@ -1,5 +1,7 @@
 pub const LAUNCHER_PACKAGE: &str = "dev.lunar.launcher";
 pub const HOME_ACTIVITY: &str = "dev.lunar.launcher/.MainActivity";
+pub const HOME_ACCESSIBILITY_SERVICE: &str =
+    "dev.lunar.launcher/dev.lunar.launcher.service.HomeAccessibilityService";
 pub const LAUNCHER_PERMISSIONS: [&str; 1] = ["android.permission.READ_TV_LISTINGS"];
 
 pub const KEYBOARD_PACKAGE: &str = "dev.lunar.keyboard";
