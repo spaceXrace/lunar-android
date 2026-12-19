@@ -1,38 +1,45 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package dev.lunar.launcher.ui.overlays
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -43,9 +50,9 @@ import dev.lunar.launcher.model.AppEntry
 import dev.lunar.launcher.model.MediaProgram
 import dev.lunar.launcher.ui.components.GlassPillButton
 import dev.lunar.launcher.ui.glass.LiquidGlassSurface
+import dev.lunar.launcher.ui.home.requestFocusWithRetry
 import dev.lunar.launcher.ui.theme.LunarColors
 import dev.lunar.launcher.ui.theme.LunarFontFamily
-import kotlinx.coroutines.delay
 
 sealed interface ContextMenuTarget {
     data class AppInRow(
@@ -60,7 +67,6 @@ sealed interface ContextMenuTarget {
     data class Media(
         val program: MediaProgram,
         val rowId: String,
-        val rowTitle: String,
     ) : ContextMenuTarget
 }
 
@@ -85,6 +91,9 @@ fun ContextMenuOverlay(
     onOpenProvider: (MediaProgram) -> Unit,
     onEditRow: (rowId: String) -> Unit,
 ) {
+    BackHandler { onDismiss() }
+    val latestOnDismiss = rememberUpdatedState(onDismiss)
+
     val title: String
     val subtitle: String
     val actions: List<MenuAction>
@@ -107,7 +116,7 @@ fun ContextMenuOverlay(
                 add(
                     MenuAction(
                         label = "Move Left",
-                        icon = Icons.Rounded.KeyboardArrowLeft,
+                        icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         enabled = target.index > 0,
                         onClick = {
                             onDismiss()
@@ -118,7 +127,7 @@ fun ContextMenuOverlay(
                 add(
                     MenuAction(
                         label = "Move Right",
-                        icon = Icons.Rounded.KeyboardArrowRight,
+                        icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         enabled = target.index < target.total - 1,
                         onClick = {
                             onDismiss()
@@ -128,7 +137,7 @@ fun ContextMenuOverlay(
                 )
                 add(
                     MenuAction(
-                        label = "Remove from Row",
+                        label = "Remove from Dock",
                         icon = Icons.Rounded.RemoveCircleOutline,
                         onClick = {
                             onDismiss()
@@ -206,14 +215,14 @@ fun ContextMenuOverlay(
                 ),
                 MenuAction(
                     label = "Open Provider App",
-                    icon = Icons.Rounded.OpenInNew,
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
                     onClick = {
                         onDismiss()
                         onOpenProvider(target.program)
                     },
                 ),
                 MenuAction(
-                    label = "Edit Row",
+                    label = "Edit Suggestions",
                     icon = Icons.Rounded.Edit,
                     onClick = {
                         onDismiss()
@@ -226,17 +235,17 @@ fun ContextMenuOverlay(
 
     val firstFocusRequester = remember(target) { FocusRequester() }
     LaunchedEffect(target) {
-        delay(40)
-        runCatching { firstFocusRequester.requestFocus() }
+        requestFocusWithRetry(firstFocusRequester)
     }
     val firstEnabledIndex = actions.indexOfFirst { it.enabled }
+    val lastEnabledIndex = actions.indexOfLast { it.enabled }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.52f))
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onDismiss() })
+                detectTapGestures(onTap = { latestOnDismiss.value() })
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -300,40 +309,40 @@ fun ContextMenuOverlay(
                 )
                 actions.forEachIndexed { index, action ->
                     val isFirst = index == firstEnabledIndex
-                    GlassPillButton(
-                        onClick = action.onClick,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(13.dp),
-                        height = 40.dp,
-                        fillWidth = true,
-                        contentPadding = PaddingValues(horizontal = 13.dp),
-                        contentAlignment = Alignment.CenterStart,
-                        enabled = action.enabled,
-                        hoverScale = 1.015f,
-                        focusRequester = if (isFirst) firstFocusRequester else null,
+                    val isLast = index == lastEnabledIndex
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = FocusRequester.Cancel
+                                if (isFirst) up = FocusRequester.Cancel
+                                if (isLast) down = FocusRequester.Cancel
+                            }
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) {
+                                    false
+                                } else {
+                                    when (event.key) {
+                                        Key.DirectionLeft, Key.DirectionRight -> true
+                                        Key.DirectionUp -> isFirst
+                                        Key.DirectionDown -> isLast
+                                        else -> false
+                                    }
+                                }
+                            },
                     ) {
-                        Row(
+                        GlassPillButton(
+                            onClick = action.onClick,
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = action.icon,
-                                contentDescription = null,
-                                tint = if (action.danger) LunarColors.DangerRed else LunarColors.InkPrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = action.label,
-                                color = if (action.danger) LunarColors.DangerRed else LunarColors.InkPrimary,
-                                style = TextStyle(
-                                    fontFamily = LunarFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 17.sp,
-                                ),
-                            )
-                        }
+                            icon = action.icon,
+                            label = action.label,
+                            contentDescription = action.label,
+                            enabled = action.enabled,
+                            focusRequester = if (isFirst) firstFocusRequester else null,
+                            size = 40.dp,
+                            fillWidth = true,
+                        )
                     }
                 }
             }

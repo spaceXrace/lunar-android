@@ -20,10 +20,13 @@ import androidx.core.content.ContextCompat
 import androidx.palette.graphics.Palette
 import dev.lunar.launcher.R
 import dev.lunar.launcher.model.AppEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,9 +46,8 @@ class AppRepository(context: Context) {
     private val _apps = MutableStateFlow<List<AppEntry>>(emptyList())
     val apps: StateFlow<List<AppEntry>> = _apps.asStateFlow()
 
-    private val _loading = MutableStateFlow(false)
-    val loading: StateFlow<Boolean> = _loading.asStateFlow()
-
+    private val refreshLock = Any()
+    private var refreshJob: Job? = null
     private var receiverRegistered = false
 
     private val packageReceiver = object : BroadcastReceiver() {
@@ -79,7 +81,7 @@ class AppRepository(context: Context) {
                 appContext,
                 packageReceiver,
                 filter,
-                ContextCompat.RECEIVER_EXPORTED,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             receiverRegistered = true
         } catch (_: Throwable) {
@@ -88,14 +90,19 @@ class AppRepository(context: Context) {
     }
 
     fun refresh() {
-        scope.launch {
-            _loading.value = true
-            try {
-                _apps.value = loadApps()
-            } catch (_: Throwable) {
-                _apps.value = emptyList()
-            } finally {
-                _loading.value = false
+        synchronized(refreshLock) {
+            refreshJob?.cancel()
+            refreshJob = scope.launch {
+                try {
+                    val loaded = loadApps()
+                    ensureActive()
+                    _apps.value = loaded
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    ensureActive()
+                    _apps.value = emptyList()
+                }
             }
         }
     }
@@ -141,17 +148,15 @@ class AppRepository(context: Context) {
     private fun buildSettingsEntry(): AppEntry {
         val pkg = appContext.packageName
         val icon = runCatching { ContextCompat.getDrawable(appContext, R.drawable.ic_lunar_settings) }.getOrNull()
-        val accent = extractAccent(icon)
-        val iconBitmap = icon
-            ?.let { drawableToBitmap(it, maxWidth = 128, maxHeight = 128) }
+        val iconBitmapRaw = icon?.let { drawableToBitmap(it, maxWidth = 128, maxHeight = 128) }
+        val accent = extractAccent(iconBitmapRaw)
+        val iconBitmap = iconBitmapRaw
             ?.let { runCatching { it.asImageBitmap() }.getOrNull() }
         return AppEntry(
             packageName = pkg,
             label = "Lunar Settings",
             componentName = ComponentName(pkg, "${pkg}.MainActivity").flattenToString(),
             isLeanback = true,
-            bannerDrawable = null,
-            iconDrawable = icon,
             bannerBitmap = null,
             iconBitmap = iconBitmap,
             accentColor = accent,
@@ -178,15 +183,17 @@ class AppRepository(context: Context) {
         val icon = runCatching { resolveInfo.loadIcon(packageManager) }.getOrNull()
             ?: runCatching { info.loadIcon(packageManager) }.getOrNull()
 
-        val accent = extractAccent(banner ?: icon)
         // Decode and scale artwork once on Dispatchers.IO so Compose never touches
         // Drawable.toBitmap() on the main thread during first composition.
-        val bannerBitmap = banner
+        val bannerBitmapRaw = banner
             ?.let { drawableToBitmap(it, maxWidth = 320, maxHeight = 180) }
+        val bannerBitmap = bannerBitmapRaw
             ?.let { runCatching { it.asImageBitmap() }.getOrNull() }
-        val iconBitmap = icon
+        val iconBitmapRaw = icon
             ?.let { drawableToBitmap(it, maxWidth = 128, maxHeight = 128) }
+        val iconBitmap = iconBitmapRaw
             ?.let { runCatching { it.asImageBitmap() }.getOrNull() }
+        val accent = extractAccent(bannerBitmapRaw ?: iconBitmapRaw)
         val componentName = ComponentName(pkg, info.name).flattenToString()
         val isSystemApp = ((appInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
 
@@ -195,8 +202,6 @@ class AppRepository(context: Context) {
             label = displayLabel,
             componentName = componentName,
             isLeanback = isLeanback,
-            bannerDrawable = banner,
-            iconDrawable = icon,
             bannerBitmap = bannerBitmap,
             iconBitmap = iconBitmap,
             accentColor = accent,
@@ -228,11 +233,9 @@ class AppRepository(context: Context) {
         }
     }
 
-    private fun extractAccent(drawable: Drawable?): Int {
-        if (drawable == null) return AppEntry.DEFAULT_ACCENT
+    private fun extractAccent(bitmap: Bitmap?): Int {
+        if (bitmap == null) return AppEntry.DEFAULT_ACCENT
         return try {
-            val bitmap = drawableToBitmap(drawable, maxWidth = 96, maxHeight = 96)
-                ?: return AppEntry.DEFAULT_ACCENT
             val palette = Palette.from(bitmap).generate()
             val swatch = palette.darkVibrantSwatch
                 ?: palette.vibrantSwatch
@@ -250,15 +253,17 @@ class AppRepository(context: Context) {
             val source = drawable.bitmap
             if (source != null && !source.isRecycled && source.width > 0 && source.height > 0) {
                 val scale = minOf(
+                    1f,
                     maxWidth.toFloat() / source.width.toFloat(),
                     maxHeight.toFloat() / source.height.toFloat(),
                 )
                 val w = maxOf(1, (source.width * scale).toInt()).coerceAtMost(maxWidth)
                 val h = maxOf(1, (source.height * scale).toInt()).coerceAtMost(maxHeight)
-                return try {
-                    Bitmap.createScaledBitmap(source, w, h, true)
+                if (w == source.width && h == source.height) return source
+                try {
+                    return Bitmap.createScaledBitmap(source, w, h, true)
                 } catch (_: Throwable) {
-                    source
+                    // Fall through to the clamped Canvas path below.
                 }
             }
         }
@@ -266,6 +271,7 @@ class AppRepository(context: Context) {
         val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: maxWidth
         val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: maxHeight
         val scale = minOf(
+            1f,
             maxWidth.toFloat() / width.toFloat().coerceAtLeast(1f),
             maxHeight.toFloat() / height.toFloat().coerceAtLeast(1f),
         )
@@ -286,20 +292,11 @@ class AppRepository(context: Context) {
 
     fun launchApp(packageName: String): Boolean {
         val entry = findApp(packageName)
-        val intents = ArrayList<Intent>(4)
+        val intents = ArrayList<Intent>(3)
 
         entry?.componentName?.let { flat ->
             ComponentName.unflattenFromString(flat)?.let { component ->
-                intents.add(
-                    Intent(Intent.ACTION_MAIN)
-                        .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
-                        .setComponent(component),
-                )
-                intents.add(
-                    Intent(Intent.ACTION_MAIN)
-                        .addCategory(Intent.CATEGORY_LAUNCHER)
-                        .setComponent(component),
-                )
+                intents.add(Intent(Intent.ACTION_MAIN).setComponent(component))
             }
         }
         runCatching { packageManager.getLeanbackLaunchIntentForPackage(packageName) }

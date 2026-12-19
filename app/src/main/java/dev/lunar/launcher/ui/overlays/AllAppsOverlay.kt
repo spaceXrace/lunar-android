@@ -26,17 +26,20 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -51,13 +54,10 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import dev.lunar.launcher.model.AppEntry
-import dev.lunar.launcher.model.FocusStrength
 import dev.lunar.launcher.model.CardAspect
 import dev.lunar.launcher.model.CardSize
 import dev.lunar.launcher.model.RowConfig
@@ -66,27 +66,20 @@ import dev.lunar.launcher.ui.components.AppTile
 import dev.lunar.launcher.ui.components.LocalFocusTravel
 import dev.lunar.launcher.ui.glass.LocalPointerGuard
 import dev.lunar.launcher.ui.glass.lunarWheelScroll
+import dev.lunar.launcher.ui.home.DockGeometry
+import dev.lunar.launcher.ui.home.requestFocusWithRetry
 import dev.lunar.launcher.ui.motion.LunarSpring
+import dev.lunar.launcher.ui.motion.gridDestination
 import dev.lunar.launcher.ui.motion.lunarNowSec
 import dev.lunar.launcher.ui.motion.rememberFrameTimeSec
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.max
 
-private const val GRID_COLUMNS = 6
+private const val TOP_WHEEL_DISMISS_DELTA = 1.5f
 
 private val NoAutoScrollBringIntoViewSpec = object : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
-}
-
-private fun gridDestination(index: Int, total: Int, horizontal: Boolean, toward: Int): Int? {
-    if (total <= 0 || index !in 0 until total) return null
-    return if (horizontal) {
-        val col = index % GRID_COLUMNS
-        val nextCol = col + toward
-        if (nextCol !in 0 until GRID_COLUMNS) null else (index + toward).takeIf { it in 0 until total }
-    } else {
-        (index + toward * GRID_COLUMNS).takeIf { it in 0 until total }
-    }
 }
 
 @Composable
@@ -105,11 +98,9 @@ fun AllAppsOverlay(
     onMoveHeldInDrawer: (fromIndex: Int, toIndex: Int) -> Unit,
     onMoveHeldToDock: (pkg: String, col: Int) -> Unit,
     onDragStart: (pkg: String, rootPos: Offset, grabOffset: Offset) -> Unit,
-    onDragMove: (pkg: String, rootPos: Offset) -> Unit = { _, _ -> },
-    onDragEnd: (pkg: String) -> Unit = {},
     onDismissToDock: (col: Int) -> Unit,
     modifier: Modifier = Modifier,
-    topInset: Dp = 136.dp,
+    topInset: Dp = DockGeometry.dockEstimatedHeight(false) + DockGeometry.TOP_DOCK_MARGIN + 2.dp,
     transitionProgress: () -> Float = { 1f },
 ) {
     val pointerGuard = LocalPointerGuard.current
@@ -121,34 +112,42 @@ fun AllAppsOverlay(
         requesters.getOrPut(app.packageName) { FocusRequester() }
     }
     val latestApps = rememberUpdatedState(apps)
+    val latestOnDismissToDock = rememberUpdatedState(onDismissToDock)
     var focusedIndex by remember { mutableIntStateOf(0) }
     val prevDrawerPackages = remember {
-        HashSet<String>().apply { addAll(apps.map { it.packageName }) }
+        apps.mapTo(HashSet()) { it.packageName }
     }
-    // Capture newly arriving packages during the parent composition pass so the
-    // lazy grid's item subcomposition (which runs during measure) can still see them.
-    val newDrawerPackages = remember(apps, reorderActive) {
-        val current = apps.mapTo(HashSet()) { it.packageName }
-        val added = if (reorderActive) {
-            current.filterTo(HashSet()) { it !in prevDrawerPackages }
-        } else {
-            emptySet()
-        }
+    val focusJobRef = remember { arrayOfNulls<Job>(1) }
+    val gridCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val topUpAccum = remember { floatArrayOf(0f) }
+
+    // Track the drawer's current members in a plain non-snapshot set after each composition.
+    SideEffect {
         prevDrawerPackages.clear()
-        prevDrawerPackages.addAll(current)
-        added
+        apps.mapTo(prevDrawerPackages) { it.packageName }
     }
+
+    LaunchedEffect(apps) {
+        val valid = apps.mapTo(HashSet()) { it.packageName }
+        requesters.keys.retainAll(valid)
+        slotCoords.keys.retainAll(valid)
+        focusedIndex = if (apps.isEmpty()) 0 else focusedIndex.coerceIn(0, apps.lastIndex)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            focusJobRef[0]?.cancel()
+            requesters.clear()
+            slotCoords.clear()
+        }
+    }
+
     var lastHandledFocusTrigger by remember { mutableIntStateOf(0) }
 
     fun requestFocusFor(pkg: String) {
-        scope.launch {
-            var attempts = 0
-            while (attempts < 24) {
-                withFrameNanos {}
-                val req = requesters[pkg]
-                if (req != null && runCatching { req.requestFocus() }.isSuccess) break
-                attempts++
-            }
+        focusJobRef[0]?.cancel()
+        val req = requesters.getOrPut(pkg) { FocusRequester() }
+        focusJobRef[0] = scope.launch {
+            requestFocusWithRetry(req)
         }
     }
 
@@ -156,14 +155,14 @@ fun AllAppsOverlay(
         val list = latestApps.value
         if (list.isEmpty()) return
         val clamped = index.coerceIn(0, list.lastIndex)
-        val row = clamped / GRID_COLUMNS
-        val totalRows = (list.size + GRID_COLUMNS - 1) / GRID_COLUMNS
+        val row = clamped / DockGeometry.COLUMNS
+        val totalRows = (list.size + DockGeometry.COLUMNS - 1) / DockGeometry.COLUMNS
         val maxFirstRow = (totalRows - 3).coerceAtLeast(0)
         val targetFirstRow = if (row < 2) 0 else (row - 1).coerceIn(0, maxFirstRow)
-        val targetFirstIndex = targetFirstRow * GRID_COLUMNS
+        val targetFirstIndex = targetFirstRow * DockGeometry.COLUMNS
         scope.launch {
             if (targetFirstIndex >= list.size) return@launch
-            val currentFirst = gridState.firstVisibleItemIndex / GRID_COLUMNS
+            val currentFirst = gridState.firstVisibleItemIndex / DockGeometry.COLUMNS
             if (currentFirst == targetFirstRow && targetFirstRow == 0 &&
                 gridState.firstVisibleItemScrollOffset == 0
             ) {
@@ -174,7 +173,9 @@ fun AllAppsOverlay(
     }
 
     LaunchedEffect(focusRequestTrigger, reorderActive) {
-        if (focusRequestTrigger <= 0 || focusRequestTrigger == lastHandledFocusTrigger) return@LaunchedEffect
+        if (focusRequestTrigger <= 0 || focusRequestTrigger == lastHandledFocusTrigger) {
+            return@LaunchedEffect
+        }
         lastHandledFocusTrigger = focusRequestTrigger
         // Never steal focus on mount while rearranging from the favorites bar.
         if (reorderActive) return@LaunchedEffect
@@ -188,7 +189,9 @@ fun AllAppsOverlay(
 
     // Keep focus locked on the held package after any reorder or cross-container move.
     LaunchedEffect(reorderActive, heldPackage, apps) {
-        slotCoords.keys.retainAll(apps.map { it.packageName }.toSet())
+        val valid = apps.mapTo(HashSet()) { it.packageName }
+        slotCoords.keys.retainAll(valid)
+        requesters.keys.retainAll(valid)
         if (reorderActive && heldPackage != null && !isDragging) {
             val idx = apps.indexOfFirst { it.packageName == heldPackage }
             if (idx >= 0) {
@@ -216,13 +219,75 @@ fun AllAppsOverlay(
         modifier = modifier
             .fillMaxSize()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
-                    if (!reorderActive && focusedIndex in 0 until GRID_COLUMNS) {
-                        onDismissToDock(focusedIndex % GRID_COLUMNS)
-                        return@onPreviewKeyEvent true
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val list = latestApps.value
+                if (list.isEmpty()) return@onPreviewKeyEvent false
+                val horizontal: Boolean
+                val toward: Int
+                when (event.key) {
+                    Key.DirectionLeft -> {
+                        horizontal = true
+                        toward = -1
                     }
+                    Key.DirectionRight -> {
+                        horizontal = true
+                        toward = 1
+                    }
+                    Key.DirectionUp -> {
+                        horizontal = false
+                        toward = -1
+                    }
+                    Key.DirectionDown -> {
+                        horizontal = false
+                        toward = 1
+                    }
+                    else -> return@onPreviewKeyEvent false
                 }
-                false
+                val index = focusedIndex.coerceIn(0, list.lastIndex)
+                if (reorderActive) {
+                    val held = heldPackage ?: return@onPreviewKeyEvent true
+                    if (!horizontal && toward < 0 && index < DockGeometry.COLUMNS) {
+                        onMoveHeldToDock(held, index % DockGeometry.COLUMNS)
+                    } else {
+                        val dest = gridDestination(
+                            index,
+                            list.size,
+                            DockGeometry.COLUMNS,
+                            if (horizontal) 0 else toward,
+                            if (horizontal) toward else 0,
+                        )
+                        if (dest != null && dest != index) {
+                            focusedIndex = dest
+                            scrollForFocus(dest)
+                            onMoveHeldInDrawer(index, dest)
+                        }
+                    }
+                    true
+                } else if (!horizontal && toward < 0 && index < DockGeometry.COLUMNS) {
+                    if (gridState.firstVisibleItemIndex == 0) {
+                        latestOnDismissToDock.value(index % DockGeometry.COLUMNS)
+                    } else {
+                        focusedIndex = index
+                        scrollForFocus(index)
+                    }
+                    true
+                } else {
+                    val dest = gridDestination(
+                        index,
+                        list.size,
+                        DockGeometry.COLUMNS,
+                        if (horizontal) 0 else toward,
+                        if (horizontal) toward else 0,
+                    )
+                    if (dest != null) {
+                        val targetPkg = list[dest].packageName
+                        focusTravel.noteDirection(horizontal, toward)
+                        focusedIndex = dest
+                        scrollForFocus(dest)
+                        requestFocusFor(targetPkg)
+                    }
+                    true
+                }
             },
     ) {
         Box(
@@ -239,21 +304,21 @@ fun AllAppsOverlay(
                     .graphicsLayer {
                         val p = transitionProgress()
                         alpha = p.coerceIn(0f, 1f)
-                        translationY = (1f - p) * 110.dp.toPx()
+                        translationY = (1f - p) * DockGeometry.GRID_SLIDE_DISTANCE.toPx()
                     },
             ) {
-                val gaps = 17.6.dp * (GRID_COLUMNS - 1)
-                val available = maxWidth - 128.dp
-                val fitted = (available - gaps) / GRID_COLUMNS.toFloat()
-                val tileWidth = if (fitted < 124.dp) fitted else 124.dp
+                val gaps = DockGeometry.TILE_GAP * (DockGeometry.COLUMNS - 1)
+                val available = maxWidth - DockGeometry.GRID_HORIZONTAL_PADDING * 2
+                val fitted = (available - gaps) / DockGeometry.COLUMNS.toFloat()
+                val tileWidth = if (fitted < DockGeometry.TILE_WIDTH) fitted else DockGeometry.TILE_WIDTH
 
-                val latestOnDismissToDock = rememberUpdatedState(onDismissToDock)
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(GRID_COLUMNS),
+                    columns = GridCells.Fixed(DockGeometry.COLUMNS),
                     state = gridState,
                     modifier = Modifier
                         .fillMaxSize()
                         .onGloballyPositioned { coords ->
+                            gridCoordsRef[0] = coords
                             onGridPositioned?.invoke(coords)
                         }
                         .pointerInput(gridState, pointerGuard) {
@@ -267,9 +332,30 @@ fun AllAppsOverlay(
                                         for (c in event.changes) {
                                             if (!c.isConsumed) deltaY += c.scrollDelta.y
                                         }
-                                        if (deltaY < -0.01f && !gridState.canScrollBackward) {
+                                        if (deltaY < -0.01f &&
+                                            !gridState.canScrollBackward &&
+                                            gridState.firstVisibleItemIndex == 0
+                                        ) {
                                             event.changes.forEach { it.consume() }
-                                            latestOnDismissToDock.value(-1)
+                                            topUpAccum[0] += -deltaY
+                                            if (topUpAccum[0] >= TOP_WHEEL_DISMISS_DELTA) {
+                                                topUpAccum[0] = 0f
+                                                val coords = gridCoordsRef[0]
+                                                val change = event.changes.firstOrNull()
+                                                val rootPos = if (
+                                                    coords != null &&
+                                                    coords.isAttached &&
+                                                    change != null
+                                                ) {
+                                                    coords.localToRoot(change.position)
+                                                } else {
+                                                    change?.position ?: Offset.Zero
+                                                }
+                                                pointerGuard.notifyScroll(rootPos)
+                                                latestOnDismissToDock.value(-1)
+                                            }
+                                        } else if (deltaY > 0.01f) {
+                                            topUpAccum[0] = 0f
                                         }
                                     }
                                 }
@@ -283,13 +369,13 @@ fun AllAppsOverlay(
                             stepDp = 96.dp,
                         ),
                     contentPadding = PaddingValues(
-                        start = 64.dp,
-                        end = 64.dp,
-                        top = 28.dp,
-                        bottom = 88.dp,
+                        start = DockGeometry.GRID_HORIZONTAL_PADDING,
+                        end = DockGeometry.GRID_HORIZONTAL_PADDING,
+                        top = DockGeometry.GRID_TOP_PADDING,
+                        bottom = DockGeometry.GRID_BOTTOM_PADDING,
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(17.6.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(DockGeometry.TILE_GAP),
+                    verticalArrangement = Arrangement.spacedBy(DockGeometry.GRID_ROW_GAP),
                 ) {
                     itemsIndexed(apps, key = { _, app -> app.packageName }) { index, app ->
                         val pkg = app.packageName
@@ -309,21 +395,12 @@ fun AllAppsOverlay(
                             animationSpec = tween(durationMillis = 160),
                             label = "drawerTileAlpha",
                         )
-                        // An app pushed into the drawer (e.g. overflow from the favorites bar)
-                        // enters from above with a soft scale/fade spring.
-                        val isNewArrival = remember { pkg in newDrawerPackages }
                         val enterSpring = remember {
-                            if (isNewArrival) {
-                                LunarSpring.still(0f).apply {
-                                    to(
-                                        target = 1f,
-                                        ms = 440f,
-                                        bounce = 0.28f,
-                                        nowSec = lunarNowSec(),
-                                    )
+                            val isNewArrival = reorderActive && pkg !in prevDrawerPackages
+                            LunarSpring.still(if (isNewArrival) 0f else 1f).also { s ->
+                                if (isNewArrival) {
+                                    s.to(target = 1f, ms = 440f, bounce = 0.28f, nowSec = lunarNowSec())
                                 }
-                            } else {
-                                LunarSpring.still(1f)
                             }
                         }
                         val enterWake = remember { mutableIntStateOf(0) }
@@ -331,8 +408,8 @@ fun AllAppsOverlay(
                             enterWake.intValue
                             enterSpring.isBusy(lunarNowSec())
                         }
-                        LaunchedEffect(isNewArrival) {
-                            if (isNewArrival) enterWake.intValue++
+                        LaunchedEffect(Unit) {
+                            if (enterSpring.isBusy(lunarNowSec())) enterWake.intValue++
                         }
                         Box(
                             modifier = Modifier
@@ -354,12 +431,12 @@ fun AllAppsOverlay(
                                     .graphicsLayer {
                                         enterWake.intValue
                                         val nowSec = max(enterTimeSec.value, lunarNowSec())
-                                        val enterT = enterSpring.value(nowSec).coerceIn(0f, 1f)
+                                        val enterT = enterSpring.value(nowSec)
                                         val enterScale = 0.88f + 0.12f * enterT
                                         translationY = -(1f - enterT) * 28.dp.toPx()
                                         scaleX = heldScale * enterScale
                                         scaleY = heldScale * enterScale
-                                        alpha = tileAlpha * enterT
+                                        alpha = tileAlpha * enterT.coerceIn(0f, 1f)
                                         // Fade without an offscreen layer: an alpha layer clips
                                         // the focus-lifted face to its layout bounds on Android 11.
                                         compositingStrategy = CompositingStrategy.ModulateAlpha
@@ -369,12 +446,8 @@ fun AllAppsOverlay(
                             ) {
                                 AppTile(
                                     app = app,
-                                    config = tileConfig,
+                                    rowConfig = tileConfig,
                                     alwaysShowLabels = true,
-                                    focusStrength = FocusStrength.LUNAR,
-                                    tiltEnabled = true,
-                                    tileWidthOverride = tileWidth,
-                                    labelFontSize = 10.5.sp,
                                     onClick = {
                                         if (reorderActive) {
                                             onCommitReorder()
@@ -385,45 +458,8 @@ fun AllAppsOverlay(
                                     onLongClick = {
                                         onEnterReorder(pkg)
                                     },
-                                    onFocused = {
-                                        focusedIndex = index
-                                    },
-                                    onDirectionKey = { horizontal, toward ->
-                                        if (reorderActive) {
-                                            if (heldPackage != pkg) {
-                                                true
-                                            } else if (!horizontal && toward < 0 && index < GRID_COLUMNS) {
-                                                onMoveHeldToDock(pkg, index % GRID_COLUMNS)
-                                                true
-                                            } else {
-                                                val dest = gridDestination(index, latestApps.value.size, horizontal, toward)
-                                                if (dest != null && dest != index) {
-                                                    focusedIndex = dest
-                                                    scrollForFocus(dest)
-                                                    onMoveHeldInDrawer(index, dest)
-                                                }
-                                                true
-                                            }
-                                        } else if (!horizontal && toward < 0 && index < GRID_COLUMNS) {
-                                            onDismissToDock(index % GRID_COLUMNS)
-                                            true
-                                        } else {
-                                            val list = latestApps.value
-                                            val dest = gridDestination(index, list.size, horizontal, toward)
-                                            if (dest != null) {
-                                                val targetPkg = list[dest].packageName
-                                                focusTravel.noteDirection(horizontal, toward)
-                                                focusedIndex = dest
-                                                scrollForFocus(dest)
-                                                requestFocusFor(targetPkg)
-                                                true
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                    },
-                                    onHitRowEnd = { _, _ -> true },
-                                    focusRequester = requesters.getOrPut(pkg) { FocusRequester() },
+                                    focusScale = 1.11f,
+                                    tileWidthOverride = tileWidth,
                                     focusProperties = {
                                         if (reorderActive) {
                                             val isHeldTile = heldPackage == pkg
@@ -436,11 +472,22 @@ fun AllAppsOverlay(
                                             }
                                         }
                                     },
+                                    onFocused = {
+                                        if (reorderActive && heldPackage != null && heldPackage != pkg) {
+                                            requestFocusFor(heldPackage)
+                                        } else {
+                                            focusedIndex = index
+                                        }
+                                    },
+                                    focusRequester = requesters.getOrPut(pkg) {
+                                        FocusRequester()
+                                    },
+                                    isHeld = held,
                                     onDragStart = { rootPos, grabOffset ->
                                         onDragStart(pkg, rootPos, grabOffset)
                                     },
-                                    onDrag = { pos -> onDragMove(pkg, pos) },
-                                    onDragEnd = { onDragEnd(pkg) },
+                                    onDragMove = null,
+                                    onDragEnd = null,
                                 )
                             }
                         }

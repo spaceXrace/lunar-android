@@ -4,7 +4,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
@@ -18,7 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
@@ -53,8 +52,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
-        viewModel.tvChannelRepository.updatePermissionState()
-        viewModel.tvChannelRepository.refresh()
+        viewModel.tvChannelRepository.refreshIfStale()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -91,14 +89,9 @@ private fun LunarLauncherApp(viewModel: MainViewModel) {
     }
 
     val context = LocalContext.current
-    var permissionRequestAttempted by remember { mutableStateOf(false) }
+    var permissionRequestAttempted by rememberSaveable { mutableStateOf(false) }
     val openAppPermissionSettings = {
-        val details = Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.fromParts("package", context.packageName, null),
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val opened = runCatching { context.startActivity(details) }.isSuccess
-        if (!opened) {
+        if (!viewModel.appRepository.openAppInfo(context.packageName)) {
             runCatching {
                 context.startActivity(
                     Intent(Settings.ACTION_APPLICATION_SETTINGS)
@@ -125,7 +118,6 @@ private fun LunarLauncherApp(viewModel: MainViewModel) {
                 openAppPermissionSettings()
             }
         }
-        viewModel.tvChannelRepository.updatePermissionState()
         viewModel.tvChannelRepository.refresh()
     }
 
@@ -146,7 +138,6 @@ private fun LunarLauncherApp(viewModel: MainViewModel) {
             val grantedNow = ContextCompat.checkSelfPermission(context, permission) ==
                 PackageManager.PERMISSION_GRANTED
             if (grantedNow) {
-                viewModel.tvChannelRepository.updatePermissionState()
                 viewModel.tvChannelRepository.refresh()
             } else if (permissionRequestAttempted) {
                 // A previous request was denied or silently suppressed; send the user to App Info.

@@ -20,16 +20,19 @@ import dev.lunar.launcher.MainActivity
 class HomeAccessibilityService : AccessibilityService() {
 
     private var lastRedirectAt = 0L
+    private var lastHomeRefreshAt = 0L
+    private var foregroundPackage: String? = null
     private var homePackages: Set<String> = emptySet()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        homePackages = resolveOtherHomePackages()
+        refreshHomePackages()
         Log.i(TAG, "Home redirection service connected for: $homePackages")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
+        foregroundPackage = pkg
         if (pkg !in homePackages) return
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
@@ -44,10 +47,33 @@ class HomeAccessibilityService : AccessibilityService() {
             event.action == KeyEvent.ACTION_DOWN &&
             event.repeatCount == 0
         ) {
+            refreshHomePackagesIfStale()
+            if (isLunarForeground()) return super.onKeyEvent(event)
             redirectHome()
             return true
         }
         return super.onKeyEvent(event)
+    }
+
+    private fun isLunarForeground(): Boolean {
+        if (foregroundPackage == packageName) return true
+        val rootPackage = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        if (rootPackage != null) {
+            foregroundPackage = rootPackage
+            return rootPackage == packageName
+        }
+        return false
+    }
+
+    private fun refreshHomePackages() {
+        homePackages = resolveOtherHomePackages()
+        lastHomeRefreshAt = SystemClock.elapsedRealtime()
+    }
+
+    private fun refreshHomePackagesIfStale() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastHomeRefreshAt < HOME_REFRESH_INTERVAL_MS) return
+        refreshHomePackages()
     }
 
     private fun resolveOtherHomePackages(): Set<String> {
@@ -90,6 +116,7 @@ class HomeAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "LunarA11y"
         private const val REDIRECT_COOLDOWN_MS = 450L
+        private const val HOME_REFRESH_INTERVAL_MS = 5_000L
 
         private val IGNORED_HOME_PACKAGES = setOf(
             "android",
@@ -99,6 +126,7 @@ class HomeAccessibilityService : AccessibilityService() {
         private val FALLBACK_LAUNCHER_PACKAGES = setOf(
             "com.google.android.tvlauncher",
             "com.android.tv.launcher",
+            "com.spocky.projengmenu",
         )
     }
 }

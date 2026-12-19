@@ -15,15 +15,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.util.UUID
+import java.io.FileNotFoundException
 
 /**
  * Stores the user's home layout and appearance as JSON in app files.
@@ -40,11 +43,15 @@ class ConfigRepository(
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
-        prettyPrint = true
+        prettyPrint = false
     }
 
     private val stateLock = Any()
     private val writeMutex = Mutex()
+    private val writeSignals = Channel<Unit>(Channel.CONFLATED)
+
+    @Volatile
+    private var dirty = false
 
     private val _config = MutableStateFlow(HomeConfig())
     val config: StateFlow<HomeConfig> = _config.asStateFlow()
@@ -63,6 +70,18 @@ class ConfigRepository(
             configReady = true
             if (normalized != loaded) persistAsync()
         }
+        scope.launch {
+            for (signal in writeSignals) {
+                delay(WRITE_DEBOUNCE_MS)
+                writeMutex.withLock {
+                    val snapshot = synchronized(stateLock) {
+                        dirty = false
+                        _config.value
+                    }
+                    writeToDisk(snapshot)
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -70,13 +89,14 @@ class ConfigRepository(
     // -----------------------------------------------------------------------
 
     private fun readFromDisk(): HomeConfig? {
-        if (!configFile.exists()) return null
         return try {
             val bytes = atomicFile.readFully()
             json.decodeFromString(
                 HomeConfig.serializer(),
                 String(bytes, Charsets.UTF_8),
             )
+        } catch (_: FileNotFoundException) {
+            null
         } catch (t: Throwable) {
             Log.w(TAG, "Could not read saved config: ${t.message}")
             null
@@ -102,36 +122,43 @@ class ConfigRepository(
     }
 
     private fun persistAsync() {
-        scope.launch {
-            writeMutex.withLock {
-                writeToDisk(_config.value)
-            }
-        }
+        synchronized(stateLock) { dirty = true }
+        writeSignals.trySend(Unit)
     }
 
-    /** Enforces the fixed 2-row layout (bottom 6-app Favorites dock + top suggestions row). */
+    private fun favoritesRow(appPackages: List<String>): RowConfig = RowConfig(
+        id = ROW_ID_FAVORITES,
+        title = "Favorites",
+        visible = true,
+        kind = RowKind.AppsRow(appPackages = appPackages),
+        cardAspect = CardAspect.LUNAR_5_3,
+        cardSize = CardSize.MEDIUM,
+        maxItems = 6,
+        showProgressBar = false,
+        showProviderBadge = false,
+    )
+
+    private fun suggestionsRow(
+        source: ChannelSource = ChannelSource.WatchNextAll,
+    ): RowConfig = RowConfig(
+        id = ROW_ID_ANDROID_TV,
+        title = CONTENT_SUGGESTIONS_TITLE,
+        visible = true,
+        kind = RowKind.ChannelRow(source),
+        cardAspect = CardAspect.LANDSCAPE_16_9,
+        cardSize = CardSize.MEDIUM,
+        maxItems = 20,
+        showProgressBar = true,
+        showProviderBadge = true,
+    )
+
+    /** Enforces the fixed 2-row layout (bottom Favorites dock + top suggestions row). */
     private fun normalize(config: HomeConfig): HomeConfig {
         val existingFav = config.rows.firstOrNull {
             it.id == ROW_ID_FAVORITES && it.kind is RowKind.AppsRow
         } ?: config.rows.firstOrNull { it.kind is RowKind.AppsRow }
-        val favKind = (existingFav?.kind as? RowKind.AppsRow)
-            ?.copy(includeAllApps = false, useGlassDock = true)
-            ?: RowKind.AppsRow(appPackages = emptyList(), includeAllApps = false, useGlassDock = true)
-        val favoritesRow = (existingFav ?: RowConfig(
-            id = ROW_ID_FAVORITES,
-            title = "Favorites",
-            kind = favKind,
-        )).copy(
-            id = ROW_ID_FAVORITES,
-            title = "Favorites",
-            showTitle = false,
-            visible = true,
-            kind = favKind,
-            cardAspect = CardAspect.LUNAR_5_3,
-            cardSize = CardSize.MEDIUM,
-            maxItems = 6,
-            showProgressBar = false,
-            showProviderBadge = false,
+        val favoritesRow = favoritesRow(
+            (existingFav?.kind as? RowKind.AppsRow)?.appPackages.orEmpty(),
         )
 
         val suggestionsRow = config.rows.firstOrNull {
@@ -141,35 +168,16 @@ class ConfigRepository(
             row.copy(
                 id = id,
                 title = CONTENT_SUGGESTIONS_TITLE,
-                showTitle = false,
             )
-        } ?: RowConfig(
-            id = ROW_ID_ANDROID_TV,
-            title = CONTENT_SUGGESTIONS_TITLE,
-            showTitle = false,
-            visible = true,
-            kind = RowKind.ChannelRow(ChannelSource.WatchNextAll),
-            cardAspect = CardAspect.LANDSCAPE_16_9,
-            cardSize = CardSize.MEDIUM,
-            maxItems = 20,
-            showProgressBar = true,
-            showProviderBadge = true,
-        )
+        } ?: suggestionsRow()
 
         val rows = listOf(favoritesRow, suggestionsRow)
-        val version = if (config.version < 2) 2 else config.version
-        val appearance = if (config.appearance.favoriteDockCount != 6) {
-            config.appearance.copy(favoriteDockCount = 6)
-        } else {
-            config.appearance
-        }
         val hiddenApps = config.hiddenApps.filterNot { it == SELF_PACKAGE }.distinct()
         val trackedNonTvApps = config.trackedNonTvApps.distinct()
         val tvAppOrder = config.tvAppOrder.distinct()
         return if (
             rows == config.rows &&
-            version == config.version &&
-            appearance == config.appearance &&
+            config.version == 3 &&
             hiddenApps == config.hiddenApps &&
             trackedNonTvApps == config.trackedNonTvApps &&
             tvAppOrder == config.tvAppOrder
@@ -177,9 +185,8 @@ class ConfigRepository(
             config
         } else {
             config.copy(
-                version = version,
+                version = 3,
                 rows = rows,
-                appearance = appearance,
                 hiddenApps = hiddenApps,
                 trackedNonTvApps = trackedNonTvApps,
                 tvAppOrder = tvAppOrder,
@@ -199,34 +206,8 @@ class ConfigRepository(
         return HomeConfig(
             version = 3,
             rows = listOf(
-                RowConfig(
-                    id = ROW_ID_FAVORITES,
-                    title = "Favorites",
-                    showTitle = false,
-                    visible = true,
-                    kind = RowKind.AppsRow(
-                        appPackages = smartDefaultFavorites(apps),
-                        includeAllApps = false,
-                        useGlassDock = true,
-                    ),
-                    cardAspect = CardAspect.LUNAR_5_3,
-                    cardSize = CardSize.MEDIUM,
-                    maxItems = 6,
-                    showProgressBar = false,
-                    showProviderBadge = false,
-                ),
-                RowConfig(
-                    id = ROW_ID_ANDROID_TV,
-                    title = CONTENT_SUGGESTIONS_TITLE,
-                    showTitle = false,
-                    visible = true,
-                    kind = RowKind.ChannelRow(ChannelSource.WatchNextAll),
-                    cardAspect = CardAspect.LANDSCAPE_16_9,
-                    cardSize = CardSize.MEDIUM,
-                    maxItems = 20,
-                    showProgressBar = true,
-                    showProviderBadge = true,
-                ),
+                favoritesRow(smartDefaultFavorites(apps)),
+                suggestionsRow(),
             ),
             appearance = AppearanceConfig(),
             hiddenApps = defaultHiddenNonTvApps(apps),
@@ -289,20 +270,6 @@ class ConfigRepository(
                 configReady = true
             }
             current = _config.value
-            if (current.version < 3) {
-                val nonTv = defaultHiddenNonTvApps(apps)
-                val hidden = (current.hiddenApps + nonTv)
-                    .filterNot { it == SELF_PACKAGE }
-                    .distinct()
-                _config.value = current.copy(
-                    version = 3,
-                    hiddenApps = hidden,
-                    trackedNonTvApps = (current.trackedNonTvApps + nonTv).distinct(),
-                    rows = current.rows.map { it.copy(showTitle = false) },
-                )
-                changed = true
-            }
-            current = _config.value
             val detectedNonTv = defaultHiddenNonTvApps(apps)
             val newlySeenNonTv = detectedNonTv.filterNot { it in current.trackedNonTvApps }
             if (newlySeenNonTv.isNotEmpty()) {
@@ -353,20 +320,7 @@ class ConfigRepository(
     // -----------------------------------------------------------------------
 
     fun updateAppearance(transform: (AppearanceConfig) -> AppearanceConfig) {
-        mutate { current ->
-            val nextAppearance = transform(current.appearance)
-            if (nextAppearance == current.appearance) {
-                current
-            } else {
-                current.copy(appearance = nextAppearance)
-            }
-        }
-    }
-
-    fun setAppearance(appearance: AppearanceConfig) {
-        mutate { current ->
-            if (current.appearance == appearance) current else current.copy(appearance = appearance)
-        }
+        mutate { it.copy(appearance = transform(it.appearance)) }
     }
 
     fun setWallpaper(wallpaperId: String) {
@@ -376,49 +330,6 @@ class ConfigRepository(
     // -----------------------------------------------------------------------
     // Rows
     // -----------------------------------------------------------------------
-
-    fun generateRowId(prefix: String = "row"): String =
-        "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(8)}"
-
-    fun addRow(row: RowConfig, index: Int = -1) {
-        mutate { current ->
-            if (current.rows.any { it.id == row.id }) return@mutate current
-            val rows = current.rows.toMutableList()
-            val target = if (index in 0..rows.size) index else rows.size
-            rows.add(target, row)
-            current.copy(rows = rows)
-        }
-    }
-
-    fun removeRow(rowId: String) {
-        mutate { current ->
-            if (current.rows.none { it.id == rowId }) return@mutate current
-            current.copy(rows = current.rows.filterNot { it.id == rowId })
-        }
-    }
-
-    fun reorderRows(fromIndex: Int, toIndex: Int) {
-        mutate { current ->
-            val rows = current.rows.toMutableList()
-            if (fromIndex !in rows.indices || toIndex !in rows.indices || fromIndex == toIndex) {
-                return@mutate current
-            }
-            val moved = rows.removeAt(fromIndex)
-            rows.add(toIndex, moved)
-            current.copy(rows = rows)
-        }
-    }
-
-    /** Reorders rows to match [rowIds]; any rows not listed keep their relative order at the end. */
-    fun setRowOrder(rowIds: List<String>) {
-        mutate { current ->
-            val byId = current.rows.associateBy { it.id }
-            val ordered = rowIds.mapNotNull { byId[it] }.toMutableList()
-            val included = ordered.map { it.id }.toSet()
-            current.rows.filterTo(ordered) { it.id !in included }
-            if (ordered == current.rows) current else current.copy(rows = ordered)
-        }
-    }
 
     fun updateRow(rowId: String, transform: (RowConfig) -> RowConfig) {
         mutate { current ->
@@ -436,24 +347,12 @@ class ConfigRepository(
         }
     }
 
-    fun replaceRow(row: RowConfig) {
-        updateRow(row.id) { row }
-    }
-
     fun setRowVisibility(rowId: String, visible: Boolean) {
         updateRow(rowId) { if (it.visible == visible) it else it.copy(visible = visible) }
     }
 
-    fun toggleRowVisibility(rowId: String) {
-        updateRow(rowId) { it.copy(visible = !it.visible) }
-    }
-
     fun setRowKind(rowId: String, kind: RowKind) {
         updateRow(rowId) { if (it.kind == kind) it else it.copy(kind = kind) }
-    }
-
-    fun setRowTitle(rowId: String, title: String) {
-        updateRow(rowId) { if (it.title == title) it else it.copy(title = title) }
     }
 
     // -----------------------------------------------------------------------
@@ -526,11 +425,6 @@ class ConfigRepository(
         }
     }
 
-    fun toggleAppHidden(packageName: String) {
-        val hidden = packageName in _config.value.hiddenApps
-        setAppHidden(packageName, !hidden)
-    }
-
     // -----------------------------------------------------------------------
     // TV apps grid order
     // -----------------------------------------------------------------------
@@ -542,20 +436,30 @@ class ConfigRepository(
         }
     }
 
-    /** Cancels pending writes; call when the repository's owner is torn down. */
+    /** Flushes any pending write synchronously, then cancels background work. */
     fun cleanup() {
+        runBlocking {
+            writeMutex.withLock {
+                val snapshot = synchronized(stateLock) {
+                    if (dirty) {
+                        dirty = false
+                        _config.value
+                    } else null
+                }
+                if (snapshot != null) writeToDisk(snapshot)
+            }
+        }
         scope.cancel()
     }
 
     companion object {
         private const val TAG = "LunarConfig"
+        private const val WRITE_DEBOUNCE_MS = 120L
         const val CONFIG_FILE_NAME = "lunar_launcher_config.json"
         const val SELF_PACKAGE = "dev.lunar.launcher"
         const val CONTENT_SUGGESTIONS_TITLE = "Content Suggestions"
         const val ROW_ID_FAVORITES = "favorites"
-        const val ROW_ID_JELLYFIN_CONTINUE = "jellyfin_continue"
         const val ROW_ID_ANDROID_TV = "android_tv_watch_next"
-        const val JELLYFIN_PACKAGE = "org.jellyfin.androidtv"
         const val MAX_DEFAULT_FAVORITES = 6
 
         val FAVORITE_PRIORITY: List<String> = listOf(

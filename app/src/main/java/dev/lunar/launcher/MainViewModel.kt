@@ -15,7 +15,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         val wallpaperId = configRepository.config.value.appearance.wallpaperId
-        backdropBlurCache.preload(listOf(wallpaperId))
+        backdropBlurCache.preload(wallpaperId)
     }
 
     override fun onCleared() {

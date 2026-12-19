@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.ImageDecoder
@@ -12,24 +11,32 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import dev.lunar.launcher.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-/** Three cached bitmaps derived from one wallpaper. */
-class WallpaperBackdrops(
+/** Cached bitmaps derived from one wallpaper, wrapped once as Compose [ImageBitmap]s. */
+class BackdropSet(
     /** Crisp 1280x720 picture drawn behind the home screen. */
-    val wallpaper: Bitmap,
+    val wallpaper: ImageBitmap,
     /** Subtly blurred, saturated and brightened copy for the liquid-glass controls. */
-    val glassBackdrop: Bitmap,
+    val glass: ImageBitmap,
     /** Deeply blurred and darkened copy for lower-row scroll veils and modal overlays. */
-    val veilBackdrop: Bitmap,
+    val veil: ImageBitmap,
+    /** True when the wallpaper was rendered procedurally or fell back to an ambient plate. */
+    val isAmbient: Boolean,
 )
 
 /**
@@ -42,16 +49,16 @@ class WallpaperBackdrops(
  */
 class BackdropBlurCache(
     context: Context,
-    private val maxEntries: Int = 4,
+    private val maxEntries: Int = 2,
 ) {
     private val appContext = context.applicationContext
-    private val cache = LinkedHashMap<String, WallpaperBackdrops>()
-    private val inFlight = HashMap<String, Deferred<WallpaperBackdrops>>()
+    private val cache = LinkedHashMap<String, BackdropSet>()
+    private val inFlight = HashMap<String, Deferred<BackdropSet>>()
     private val cacheLock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** Returns an already-generated entry without touching disk or blurring. */
-    fun peek(wallpaperId: String): WallpaperBackdrops? {
+    fun peek(wallpaperId: String): BackdropSet? {
         val key = normalizeId(wallpaperId)
         return synchronized(cacheLock) { cache[key] }
     }
@@ -60,7 +67,7 @@ class BackdropBlurCache(
      * Generates (or returns cached) backdrops strictly on [Dispatchers.Default].
      * Safe to call from composition via `produceState`.
      */
-    suspend fun get(wallpaperId: String): WallpaperBackdrops {
+    suspend fun get(wallpaperId: String): BackdropSet {
         val key = normalizeId(wallpaperId)
         synchronized(cacheLock) { cache[key] }?.let { return it }
         val deferred = synchronized(cacheLock) {
@@ -70,13 +77,20 @@ class BackdropBlurCache(
                 existing
             } else {
                 val created = scope.async(Dispatchers.Default) {
+                    val context = currentCoroutineContext()
                     val generated = generate(key)
+                    context.ensureActive()
                     synchronized(cacheLock) {
-                        cache[key] = generated
-                        while (cache.size > maxEntries) {
-                            val oldest = cache.keys.firstOrNull() ?: break
-                            cache.remove(oldest)
+                        if (context.isActive) {
+                            cache[key] = generated
+                            while (cache.size > maxEntries) {
+                                val oldest = cache.keys.firstOrNull() ?: break
+                                cache.remove(oldest)
+                            }
                         }
+                    }
+                    if (!context.isActive) {
+                        throw CancellationException("Backdrop generation cancelled")
                     }
                     generated
                 }
@@ -93,25 +107,22 @@ class BackdropBlurCache(
         }
     }
 
-    suspend fun wallpaper(wallpaperId: String): Bitmap = get(wallpaperId).wallpaper
-
-    suspend fun glassBackdrop(wallpaperId: String): Bitmap = get(wallpaperId).glassBackdrop
-
-    suspend fun veilBackdrop(wallpaperId: String): Bitmap = get(wallpaperId).veilBackdrop
-
-    /** Warms cached wallpapers off the main thread; never blocks the caller. */
-    fun preload(wallpaperIds: List<String>) {
+    /** Warms a cached wallpaper off the main thread; never blocks the caller. */
+    fun preload(wallpaperId: String) {
         scope.launch(Dispatchers.Default) {
-            for (id in wallpaperIds) {
-                runCatching { get(id) }
-            }
+            runCatching { get(wallpaperId) }
         }
     }
 
     fun clear() {
+        val pending: List<Deferred<BackdropSet>>
         synchronized(cacheLock) {
-            cache.clear()
+            pending = inFlight.values.toList()
             inFlight.clear()
+            cache.clear()
+        }
+        for (deferred in pending) {
+            deferred.cancel()
         }
     }
 
@@ -123,27 +134,49 @@ class BackdropBlurCache(
     private fun normalizeId(wallpaperId: String): String =
         wallpaperId.trim().lowercase(Locale.US).ifEmpty { AMBIENT_DARK }
 
-    private fun generate(wallpaperId: String): WallpaperBackdrops {
+    private suspend fun generate(wallpaperId: String): BackdropSet {
         val wallpaper = decodeWallpaper(wallpaperId)
         val width = wallpaper.width
         val height = wallpaper.height
+        val isAmbient = wallpaperId == AMBIENT_DARK ||
+            wallpaperId == AMBIENT_MIDNIGHT ||
+            wallpaperId == AMBIENT_OCEAN ||
+            wallpaperResId(wallpaperId) == 0
 
-        val small = Bitmap.createScaledBitmap(wallpaper, BLUR_WIDTH, BLUR_HEIGHT, true)
-        val glassSmall = blurBitmap(small, GLASS_BLUR_RADIUS, GLASS_BLUR_PASSES)
-        val veilSmall = blurBitmap(small, VEIL_BLUR_RADIUS, VEIL_BLUR_PASSES)
+        var small: Bitmap? = null
+        var glassSmall: Bitmap? = null
+        var veilSmall: Bitmap? = null
+        var glass: Bitmap? = null
+        var veil: Bitmap? = null
+        try {
+            currentCoroutineContext().ensureActive()
+            small = Bitmap.createScaledBitmap(wallpaper, BLUR_WIDTH, BLUR_HEIGHT, true)
+            currentCoroutineContext().ensureActive()
+            glassSmall = blurBitmap(small, GLASS_BLUR_RADIUS, GLASS_BLUR_PASSES)
+            currentCoroutineContext().ensureActive()
+            veilSmall = blurBitmap(small, VEIL_BLUR_RADIUS, VEIL_BLUR_PASSES)
+            currentCoroutineContext().ensureActive()
+            glass = upscaleWithMatrix(glassSmall, width, height, glassColorMatrix())
+            currentCoroutineContext().ensureActive()
+            veil = upscaleWithMatrix(veilSmall, width, height, veilColorMatrix())
+            currentCoroutineContext().ensureActive()
 
-        val glass = upscaleWithMatrix(glassSmall, width, height, glassColorMatrix())
-        val veil = upscaleWithMatrix(veilSmall, width, height, veilColorMatrix())
-
-        if (small !== wallpaper) small.recycle()
-        glassSmall.recycle()
-        veilSmall.recycle()
-
-        return WallpaperBackdrops(
-            wallpaper = wallpaper,
-            glassBackdrop = glass,
-            veilBackdrop = veil,
-        )
+            return BackdropSet(
+                wallpaper = wallpaper.asImageBitmap(),
+                glass = glass.asImageBitmap(),
+                veil = veil.asImageBitmap(),
+                isAmbient = isAmbient,
+            )
+        } catch (t: Throwable) {
+            wallpaper.recycle()
+            glass?.recycle()
+            veil?.recycle()
+            throw t
+        } finally {
+            if (small != null && small !== wallpaper) small.recycle()
+            glassSmall?.recycle()
+            veilSmall?.recycle()
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -438,19 +471,5 @@ class BackdropBlurCache(
         private const val GLASS_BLUR_PASSES = 2
         private const val VEIL_BLUR_RADIUS = 10
         private const val VEIL_BLUR_PASSES = 2
-
-        val AMBIENT_IDS: List<String> = listOf(
-            AMBIENT_DARK,
-            AMBIENT_MIDNIGHT,
-            AMBIENT_OCEAN,
-        )
-
-        val BUNDLED_WALLPAPER_IDS: List<String> = listOf(
-            "default_0",
-            "default_1",
-            "default_2",
-            "default_3",
-            "default_4",
-        )
     }
 }

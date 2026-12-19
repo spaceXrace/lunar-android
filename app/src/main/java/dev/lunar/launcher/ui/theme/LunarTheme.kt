@@ -13,17 +13,14 @@ object LunarColors {
     val InkMuted = Color(0xFF7A8090)
     val AccentCyan = Color(0xFF40C4FF)
     val DangerRed = Color(0xFFE0564F)
-    val StarGold = Color(0xFFFFD60A)
 
     val SurfaceDeep = Color(0xFF0A0F1E)
     val SurfacePanel = Color(0xFF111827)
     val SurfaceRaised = Color(0xFF182033)
 
-    val GlassTintDark = Color(0x4D000000) // rgba(0, 0, 0, 0.30)
     val GlassRimBlue = Color(0x4D60BCFF) // rgba(96, 188, 255, 0.30)
     val GlassRimPink = Color(0x38FF82C3) // rgba(255, 130, 195, 0.22)
 
-    val Scrim = Color(0xB3070B16)
     val CardTrack = Color(0x8C000000) // rgba(0, 0, 0, 0.55)
 }
 
@@ -55,7 +52,6 @@ private val LunarDarkColorScheme = darkColorScheme(
 fun LunarTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = LunarDarkColorScheme,
-        typography = LunarTypography,
         content = content,
     )
 }

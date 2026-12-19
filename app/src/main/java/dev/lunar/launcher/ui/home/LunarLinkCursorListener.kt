@@ -10,13 +10,31 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
-import java.net.SocketException
 import java.net.SocketTimeoutException
 
 private const val CURSOR_PORT = 27184
+
+private fun openCursorSocket(): DatagramSocket? {
+    val socket = try {
+        DatagramSocket(null).apply {
+            reuseAddress = true
+            soTimeout = 500
+        }
+    } catch (_: Exception) {
+        return null
+    }
+    return try {
+        socket.bind(InetSocketAddress(CURSOR_PORT))
+        socket
+    } catch (_: Exception) {
+        socket.close()
+        null
+    }
+}
 
 /**
  * Receives the LG-side pointer visibility state from Lunar Link (UDP port 27184).
@@ -27,30 +45,28 @@ fun rememberLunarLinkPointerHidden(): State<Boolean> {
     val hidden = remember { MutableStateFlow(false) }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            var socket: DatagramSocket? = null
-            while (isActive && socket == null) {
-                socket = try {
-                    DatagramSocket(null).apply {
-                        reuseAddress = true
-                        soTimeout = 500
-                        bind(InetSocketAddress(CURSOR_PORT))
-                    }
-                } catch (_: Exception) {
-                    delay(250)
-                    null
-                }
+            var sock: DatagramSocket? = null
+            while (isActive && sock == null) {
+                sock = openCursorSocket()
+                if (sock == null) delay(250)
             }
-            val sock = socket ?: return@withContext
+            val socket = sock ?: return@withContext
+            var backoffMs = 0L
             try {
                 val buf = ByteArray(16)
+                val packet = DatagramPacket(buf, buf.size)
                 while (isActive) {
-                    val packet = DatagramPacket(buf, buf.size)
+                    packet.length = buf.size
                     try {
-                        sock.receive(packet)
+                        socket.receive(packet)
+                        backoffMs = 0L
                     } catch (_: SocketTimeoutException) {
                         continue
-                    } catch (_: SocketException) {
-                        break
+                    } catch (_: IOException) {
+                        if (!isActive) break
+                        delay(backoffMs)
+                        backoffMs = if (backoffMs == 0L) 25L else (backoffMs * 2).coerceAtMost(1000L)
+                        continue
                     }
                     if (
                         packet.length >= 3 &&
@@ -61,7 +77,7 @@ fun rememberLunarLinkPointerHidden(): State<Boolean> {
                     }
                 }
             } finally {
-                sock.close()
+                socket.close()
             }
         }
     }

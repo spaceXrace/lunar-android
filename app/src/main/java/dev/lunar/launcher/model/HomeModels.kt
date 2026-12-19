@@ -1,22 +1,7 @@
 package dev.lunar.launcher.model
 
-import android.graphics.drawable.Drawable
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.serialization.Serializable
-
-@Serializable
-enum class GlassStyle {
-    LIQUID,
-    FROSTED,
-    MINIMAL,
-}
-
-@Serializable
-enum class FocusStrength {
-    SUBTLE,
-    LUNAR,
-    STRONG,
-}
 
 @Serializable
 enum class CardAspect(val ratio: Float) {
@@ -65,8 +50,6 @@ sealed class RowKind {
     @Serializable
     data class AppsRow(
         val appPackages: List<String> = emptyList(),
-        val includeAllApps: Boolean = false,
-        val useGlassDock: Boolean = false,
     ) : RowKind()
 
     @Serializable
@@ -83,7 +66,6 @@ sealed class RowKind {
 data class RowConfig(
     val id: String,
     val title: String,
-    val showTitle: Boolean = false,
     val visible: Boolean = true,
     val kind: RowKind,
     val cardAspect: CardAspect = CardAspect.AUTO,
@@ -97,7 +79,6 @@ data class RowConfig(
 data class AppearanceConfig(
     val wallpaperId: String = "ambient_dark",
     val wallpaperDim: Float = 0f,
-    val favoriteDockCount: Int = 6,
     val showClock: Boolean = true,
     val use24HourClock: Boolean = true,
     val showDate: Boolean = true,
@@ -123,8 +104,6 @@ data class AppEntry(
     val label: String,
     val componentName: String,
     val isLeanback: Boolean,
-    val bannerDrawable: Drawable? = null,
-    val iconDrawable: Drawable? = null,
     val bannerBitmap: ImageBitmap? = null,
     val iconBitmap: ImageBitmap? = null,
     val accentColor: Int = DEFAULT_ACCENT,
@@ -141,9 +120,6 @@ data class TvChannelInfo(
     val packageName: String,
     val appLabel: String,
     val displayName: String,
-    val description: String = "",
-    val browsable: Boolean = true,
-    val programCount: Int = 0,
 )
 
 data class MediaProgram(
@@ -153,14 +129,11 @@ data class MediaProgram(
     val appLabel: String,
     val title: String,
     val subtitle: String = "",
-    val description: String = "",
     val posterArtUri: String? = null,
     val thumbnailUri: String? = null,
     val aspectRatio: String? = null,
     val intentUri: String? = null,
     val durationMillis: Long = 0L,
     val lastPlaybackPositionMillis: Long = 0L,
-    val watchNextType: Int = 0,
     val lastEngagementTimeUtcMillis: Long = 0L,
-    val isWatchNext: Boolean = false,
 )

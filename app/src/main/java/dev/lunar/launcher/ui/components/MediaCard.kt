@@ -23,12 +23,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusProperties
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,11 +39,11 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import dev.lunar.launcher.model.CardAspect
 import dev.lunar.launcher.model.CardSize
-import dev.lunar.launcher.model.FocusStrength
 import dev.lunar.launcher.model.MediaProgram
 import dev.lunar.launcher.model.RowConfig
 import dev.lunar.launcher.ui.theme.LunarColors
 import dev.lunar.launcher.ui.theme.LunarFontFamily
+import java.util.Locale
 
 private val MediaTitleStyle = TextStyle(
     fontFamily = LunarFontFamily,
@@ -122,21 +122,19 @@ internal fun mediaCardDimensions(config: RowConfig, program: MediaProgram): Pair
 @Composable
 fun MediaCard(
     program: MediaProgram,
-    config: RowConfig,
-    focusStrength: FocusStrength,
-    tiltEnabled: Boolean,
+    rowConfig: RowConfig,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    onFocused: () -> Unit = {},
     modifier: Modifier = Modifier,
-    onDirectionArrival: ((horizontal: Boolean, toward: Int) -> Unit)? = null,
-    onHitRowEnd: ((horizontal: Boolean, toward: Int) -> Boolean)? = null,
+    onFocused: () -> Unit = {},
     focusRequester: FocusRequester? = null,
-    focusProperties: (FocusProperties.() -> Unit)? = null,
 ) {
     val radius = 17.dp
-    val (cardWidth, cardHeight) = mediaCardDimensions(config, program)
+    val (cardWidth, cardHeight) = mediaCardDimensions(rowConfig, program)
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val widthPx = with(density) { cardWidth.roundToPx() }
+    val heightPx = with(density) { cardHeight.roundToPx() }
     val posterUri = program.posterArtUri?.takeIf { it.isNotBlank() }
     val thumbnailUri = program.thumbnailUri?.takeIf { it.isNotBlank() }
         ?.takeIf { it != posterUri }
@@ -145,11 +143,13 @@ fun MediaCard(
     }
     val usePoster = posterUri != null && !posterFailed
     val imageUri = if (usePoster) posterUri else thumbnailUri
-    val imageModel = remember(imageUri, context) {
+    val activeUriRef = remember(program.id) { arrayOfNulls<String>(1) }
+    activeUriRef[0] = imageUri
+    val imageModel = remember(imageUri, context, widthPx, heightPx) {
         imageUri?.let { uri ->
             ImageRequest.Builder(context)
                 .data(uri)
-                .crossfade(true)
+                .size(widthPx, heightPx)
                 .build()
         }
     }
@@ -175,15 +175,11 @@ fun MediaCard(
         onClick = onClick,
         modifier = modifier,
         shape = cardShape,
-        focusStrength = focusStrength,
         mediaMode = true,
-        tiltEnabled = tiltEnabled,
+        tiltEnabled = true,
         onLongClick = onLongClick,
         onFocused = onFocused,
-        onDirectionArrival = onDirectionArrival,
-        onHitRowEnd = onHitRowEnd,
         focusRequester = focusRequester,
-        focusProperties = focusProperties,
         face = {
             Box(
                 modifier = Modifier
@@ -199,13 +195,19 @@ fun MediaCard(
                         contentDescription = program.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                        onSuccess = { imageLoaded = true },
+                        onSuccess = {
+                            if (activeUriRef[0] == imageUri) {
+                                imageLoaded = true
+                            }
+                        },
                         onError = {
-                            imageLoaded = false
-                            if (usePoster) {
-                                posterFailed = true
-                            } else {
-                                imageFailed = true
+                            if (activeUriRef[0] == imageUri) {
+                                imageLoaded = false
+                                if (imageUri == posterUri && posterUri != null) {
+                                    posterFailed = true
+                                } else {
+                                    imageFailed = true
+                                }
                             }
                         },
                     )
@@ -218,7 +220,7 @@ fun MediaCard(
                         .background(bottomShadeBrush),
                 )
 
-                if (config.showProviderBadge && program.appLabel.isNotBlank()) {
+                if (rowConfig.showProviderBadge && program.appLabel.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -244,7 +246,7 @@ fun MediaCard(
                 }
 
                 if (
-                    config.showProgressBar &&
+                    rowConfig.showProgressBar &&
                     program.durationMillis > 0L &&
                     program.lastPlaybackPositionMillis > 0L
                 ) {
@@ -282,7 +284,9 @@ fun MediaCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (program.subtitle.isNotBlank()) {
+                if (program.subtitle.isNotBlank() &&
+                    !program.subtitle.trim().equals(program.title.trim(), ignoreCase = true)
+                ) {
                     Text(
                         text = program.subtitle,
                         style = MediaSubtitleStyle,
@@ -332,7 +336,14 @@ private fun FallbackMediaFace(program: MediaProgram) {
                 .background(overlayBrush),
         )
         Text(
-            text = program.title.trim().take(1).uppercase().ifBlank { "•" },
+            text = run {
+                val trimmed = program.title.trim()
+                if (trimmed.isEmpty()) {
+                    "?"
+                } else {
+                    String(Character.toChars(trimmed.codePointAt(0))).uppercase(Locale.getDefault())
+                }
+            },
             color = LunarColors.InkPrimary.copy(alpha = 0.92f),
             style = FallbackMonogramStyle,
         )

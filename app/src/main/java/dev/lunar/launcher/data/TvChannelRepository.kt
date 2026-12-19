@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.tvprovider.media.tv.TvContractCompat
@@ -16,17 +17,22 @@ import dev.lunar.launcher.model.ChannelSource
 import dev.lunar.launcher.model.MediaProgram
 import dev.lunar.launcher.model.MergeStrategy
 import dev.lunar.launcher.model.TvChannelInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Reads channels and programs from Android's TvProvider and turns them into rows for Lunar Launcher.
@@ -39,7 +45,7 @@ class TvChannelRepository(context: Context) {
     private val appContext = context.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val labelCache = HashMap<String, String>()
+    private val labelCache = ConcurrentHashMap<String, String>()
 
     private val _hasPermission = MutableStateFlow(checkPermission())
     val hasPermission: StateFlow<Boolean> = _hasPermission.asStateFlow()
@@ -56,8 +62,11 @@ class TvChannelRepository(context: Context) {
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
-    @Volatile
+    private val refreshLock = Any()
     private var debounceJob: Job? = null
+    private var refreshJob: Job? = null
+    @Volatile
+    private var lastRefreshElapsedMs = 0L
     private var observerRegistered = false
 
     private val contentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -73,19 +82,38 @@ class TvChannelRepository(context: Context) {
 
     /** Timed so bursts of provider updates trigger one query. */
     private fun scheduleDebouncedRefresh() {
-        debounceJob?.cancel()
-        debounceJob = scope.launch {
-            delay(DEBOUNCE_MS)
-            refreshNow()
+        synchronized(refreshLock) {
+            debounceJob?.cancel()
+            debounceJob = scope.launch {
+                delay(DEBOUNCE_MS)
+                synchronized(refreshLock) { startRefreshLocked() }
+            }
         }
     }
 
     /** Refreshes permission state and queries TvProvider on a background thread. */
     fun refresh() {
-        debounceJob?.cancel()
-        scope.launch {
+        synchronized(refreshLock) {
+            debounceJob?.cancel()
+            debounceJob = null
+            startRefreshLocked()
+        }
+    }
+
+    /** Must be called while holding [refreshLock]. Cancels any in-flight refresh. */
+    private fun startRefreshLocked() {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
             refreshNow()
         }
+    }
+
+    /** Refreshes only when permission changed or data is older than [minIntervalMs]. */
+    fun refreshIfStale(minIntervalMs: Long = 5_000L) {
+        val permissionNow = checkPermission()
+        val elapsed = SystemClock.elapsedRealtime() - lastRefreshElapsedMs
+        if (permissionNow == _hasPermission.value && elapsed in 0 until minIntervalMs) return
+        refresh()
     }
 
     /** Re-evaluates READ_TV_LISTINGS without querying yet (e.g. when returning from settings). */
@@ -107,30 +135,30 @@ class TvChannelRepository(context: Context) {
             _channels.value = emptyList()
             _previewPrograms.value = emptyList()
             _watchNextPrograms.value = emptyList()
-            Log.i(TAG, "READ_TV_LISTINGS not granted: channels=0, previewPrograms=0, watchNext=0")
+            lastRefreshElapsedMs = SystemClock.elapsedRealtime()
             return
         }
 
         _loading.value = true
         try {
-            val previews = queryPrograms(
-                uri = TvContractCompat.PreviewPrograms.CONTENT_URI,
-                isWatchNext = false,
-            )
-            val watchNext = queryPrograms(
-                uri = TvContractCompat.WatchNextPrograms.CONTENT_URI,
-                isWatchNext = true,
-            )
-            val channelList = queryChannels(previews)
+            labelCache.clear()
+            val previews = queryPrograms(TvContractCompat.PreviewPrograms.CONTENT_URI)
+            val watchNext = queryPrograms(TvContractCompat.WatchNextPrograms.CONTENT_URI)
+            val channelList = queryChannels()
+            currentCoroutineContext().ensureActive()
 
             _channels.value = channelList
             _previewPrograms.value = previews
             _watchNextPrograms.value = watchNext
-            logSummary(channelList, previews, watchNext)
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             Log.w(TAG, "TvProvider refresh failed: ${t.javaClass.simpleName}: ${t.message}")
         } finally {
-            _loading.value = false
+            if (currentCoroutineContext().isActive) {
+                _loading.value = false
+                lastRefreshElapsedMs = SystemClock.elapsedRealtime()
+            }
         }
     }
 
@@ -138,14 +166,8 @@ class TvChannelRepository(context: Context) {
     // TvProvider queries
     // -----------------------------------------------------------------------
 
-    private fun queryChannels(previews: List<MediaProgram>): List<TvChannelInfo> {
+    private fun queryChannels(): List<TvChannelInfo> {
         val result = ArrayList<TvChannelInfo>()
-        val countByChannel = HashMap<Long, Int>()
-        for (program in previews) {
-            if (program.channelId >= 0L) {
-                countByChannel[program.channelId] = (countByChannel[program.channelId] ?: 0) + 1
-            }
-        }
 
         val cursor = try {
             appContext.contentResolver.query(
@@ -165,25 +187,18 @@ class TvChannelRepository(context: Context) {
                 val idIdx = c.getColumnIndex(COL_ID)
                 val pkgIdx = c.getColumnIndex(COL_PACKAGE_NAME)
                 val nameIdx = c.getColumnIndex(COL_DISPLAY_NAME)
-                val descIdx = c.getColumnIndex(COL_DESCRIPTION)
-                val browsableIdx = c.getColumnIndex(COL_BROWSABLE)
 
                 while (c.moveToNext()) {
                     if (idIdx < 0) continue
                     val id = c.longAt(idIdx)
                     val pkg = c.stringAt(pkgIdx).orEmpty()
                     val name = c.stringAt(nameIdx).orEmpty().ifBlank { pkg.ifBlank { "Channel $id" } }
-                    val desc = c.stringAt(descIdx).orEmpty()
-                    val browsable = if (browsableIdx >= 0) c.intAt(browsableIdx) != 0 else true
                     result.add(
                         TvChannelInfo(
                             id = id,
                             packageName = pkg,
                             appLabel = resolveAppLabel(pkg),
                             displayName = name,
-                            description = desc,
-                            browsable = browsable,
-                            programCount = countByChannel[id] ?: 0,
                         ),
                     )
                 }
@@ -194,7 +209,7 @@ class TvChannelRepository(context: Context) {
         return result
     }
 
-    private fun queryPrograms(uri: Uri, isWatchNext: Boolean): List<MediaProgram> {
+    private fun queryPrograms(uri: Uri): List<MediaProgram> {
         val result = ArrayList<MediaProgram>()
         val cursor = try {
             appContext.contentResolver.query(
@@ -217,7 +232,6 @@ class TvChannelRepository(context: Context) {
                 val titleIdx = c.getColumnIndex(COL_TITLE)
                 val episodeTitleIdx = c.getColumnIndex(COL_EPISODE_TITLE)
                 val shortDescIdx = c.getColumnIndex(COL_SHORT_DESCRIPTION)
-                val longDescIdx = c.getColumnIndex(COL_LONG_DESCRIPTION)
                 val seasonIdx = c.getColumnIndex(COL_SEASON_NUMBER)
                 val episodeIdx = c.getColumnIndex(COL_EPISODE_NUMBER)
                 val posterIdx = c.getColumnIndex(COL_POSTER_ART_URI)
@@ -226,7 +240,6 @@ class TvChannelRepository(context: Context) {
                 val intentIdx = c.getColumnIndex(COL_INTENT_URI)
                 val durationIdx = c.getColumnIndex(COL_DURATION_MILLIS)
                 val positionIdx = c.getColumnIndex(COL_LAST_PLAYBACK_POSITION_MILLIS)
-                val watchNextTypeIdx = c.getColumnIndex(COL_WATCH_NEXT_TYPE)
                 val engagementIdx = c.getColumnIndex(COL_LAST_ENGAGEMENT_TIME_UTC_MILLIS)
 
                 while (c.moveToNext()) {
@@ -235,14 +248,12 @@ class TvChannelRepository(context: Context) {
                     val pkg = c.stringAt(pkgIdx).orEmpty()
                     val episodeTitle = c.stringAt(episodeTitleIdx).orEmpty().trim()
                     val shortDesc = c.stringAt(shortDescIdx).orEmpty().trim()
-                    val longDesc = c.stringAt(longDescIdx).orEmpty().trim()
                     val title = c.stringAt(titleIdx).orEmpty().trim()
                         .ifBlank { episodeTitle }
                         .ifBlank { "Untitled" }
                     val season = c.intAt(seasonIdx)
                     val episode = c.intAt(episodeIdx)
                     val subtitle = buildSubtitle(season, episode, episodeTitle, shortDesc)
-                    val description = longDesc.ifBlank { shortDesc }
                     val poster = c.stringAt(posterIdx)?.trim()?.takeIf { it.isNotEmpty() }
                     val thumbnail = c.stringAt(thumbIdx)?.trim()?.takeIf { it.isNotEmpty() }
                     val intentUri = c.stringAt(intentIdx)?.trim()?.takeIf { it.isNotEmpty() }
@@ -260,16 +271,13 @@ class TvChannelRepository(context: Context) {
                             appLabel = resolveAppLabel(pkg),
                             title = title,
                             subtitle = subtitle,
-                            description = description,
                             posterArtUri = poster,
                             thumbnailUri = thumbnail,
                             aspectRatio = aspectRatio,
                             intentUri = intentUri,
                             durationMillis = c.longAt(durationIdx),
                             lastPlaybackPositionMillis = c.longAt(positionIdx),
-                            watchNextType = c.intAt(watchNextTypeIdx),
                             lastEngagementTimeUtcMillis = c.longAt(engagementIdx),
-                            isWatchNext = isWatchNext,
                         ),
                     )
                 }
@@ -332,46 +340,6 @@ class TvChannelRepository(context: Context) {
         return label
     }
 
-    private fun logSummary(
-        channelList: List<TvChannelInfo>,
-        previews: List<MediaProgram>,
-        watchNext: List<MediaProgram>,
-    ) {
-        Log.i(
-            TAG,
-            "channels=${channelList.size}, previewPrograms=${previews.size}, watchNext=${watchNext.size}",
-        )
-        val jellyfinContinue = resolvePrograms(
-            ChannelSource.ProviderContinueWatching(JELLYFIN_PACKAGE),
-            channelList,
-            previews,
-            watchNext,
-        )
-        if (jellyfinContinue.isNotEmpty()) {
-            Log.i(TAG, "jellyfinContinue=${jellyfinContinue.size}")
-            jellyfinContinue.take(10).forEachIndexed { index, item ->
-                Log.i(
-                    TAG,
-                    "jellyfin[$index] title=${item.title} poster=${item.posterArtUri} " +
-                        "thumb=${item.thumbnailUri} dur=${item.durationMillis} " +
-                        "pos=${item.lastPlaybackPositionMillis}",
-                )
-            }
-        }
-        if (channelList.isEmpty() && watchNext.isEmpty()) return
-        val channelSummary = channelList.joinToString(", ") {
-            "${it.id}:${it.packageName}:${it.displayName}:${it.programCount}"
-        }
-        val watchNextPackages = watchNext.map { it.packageName }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .joinToString(", ")
-        Log.i(
-            TAG,
-            "channels=[$channelSummary] watchNextPackages=[$watchNextPackages]",
-        )
-    }
-
     // -----------------------------------------------------------------------
     // ContentObserver / lifecycle
     // -----------------------------------------------------------------------
@@ -395,8 +363,12 @@ class TvChannelRepository(context: Context) {
 
     /** Unregisters the observer and cancels pending refreshes. */
     fun cleanup() {
-        debounceJob?.cancel()
-        debounceJob = null
+        synchronized(refreshLock) {
+            debounceJob?.cancel()
+            debounceJob = null
+            refreshJob?.cancel()
+            refreshJob = null
+        }
         if (observerRegistered) {
             try {
                 appContext.contentResolver.unregisterContentObserver(contentObserver)
@@ -466,13 +438,7 @@ class TvChannelRepository(context: Context) {
         if (direct.isNotEmpty()) return dedupePrograms(direct)
 
         val fallbackName = source.fallbackChannelName.trim().lowercase(Locale.US)
-        val channelExists = channels.any { channel ->
-            channel.id == source.channelId &&
-                (source.packageName.isEmpty() || channel.packageName == source.packageName)
-        }
-        if (fallbackName.isEmpty()) {
-            return if (channelExists) emptyList() else dedupePrograms(direct)
-        }
+        if (fallbackName.isEmpty()) return emptyList()
 
         val fallbackIds = channels.asSequence()
             .filter { source.packageName.isEmpty() || it.packageName == source.packageName }
@@ -590,18 +556,14 @@ class TvChannelRepository(context: Context) {
     companion object {
         private const val TAG = "LunarTvRepo"
         private const val DEBOUNCE_MS = 400L
-        private const val JELLYFIN_PACKAGE = "org.jellyfin.androidtv"
 
         private const val COL_ID = "_id"
         private const val COL_PACKAGE_NAME = "package_name"
         private const val COL_DISPLAY_NAME = "display_name"
-        private const val COL_DESCRIPTION = "description"
-        private const val COL_BROWSABLE = "browsable"
         private const val COL_CHANNEL_ID = "channel_id"
         private const val COL_TITLE = "title"
         private const val COL_EPISODE_TITLE = "episode_title"
         private const val COL_SHORT_DESCRIPTION = "short_description"
-        private const val COL_LONG_DESCRIPTION = "long_description"
         private const val COL_SEASON_NUMBER = "season_number"
         private const val COL_EPISODE_NUMBER = "episode_number"
         private const val COL_POSTER_ART_URI = "poster_art_uri"
@@ -610,7 +572,6 @@ class TvChannelRepository(context: Context) {
         private const val COL_INTENT_URI = "intent_uri"
         private const val COL_DURATION_MILLIS = "duration_millis"
         private const val COL_LAST_PLAYBACK_POSITION_MILLIS = "last_playback_position_millis"
-        private const val COL_WATCH_NEXT_TYPE = "watch_next_type"
         private const val COL_LAST_ENGAGEMENT_TIME_UTC_MILLIS = "last_engagement_time_utc_millis"
 
         private val CONTINUE_KEYWORDS = listOf(

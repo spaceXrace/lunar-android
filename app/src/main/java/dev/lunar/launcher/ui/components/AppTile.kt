@@ -12,16 +12,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusProperties
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -33,13 +35,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lunar.launcher.model.AppEntry
 import dev.lunar.launcher.model.CardAspect
 import dev.lunar.launcher.model.CardSize
-import dev.lunar.launcher.model.FocusStrength
 import dev.lunar.launcher.model.RowConfig
 import dev.lunar.launcher.ui.motion.TileMotionState
 import dev.lunar.launcher.ui.motion.lunarNowSec
@@ -58,44 +58,42 @@ private val TileLabelStyle = TextStyle(
 @Composable
 fun AppTile(
     app: AppEntry,
-    config: RowConfig,
+    rowConfig: RowConfig,
     alwaysShowLabels: Boolean,
-    focusStrength: FocusStrength,
-    tiltEnabled: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    onFocused: () -> Unit = {},
-    onDragStart: ((rootPos: androidx.compose.ui.geometry.Offset, grabOffset: androidx.compose.ui.geometry.Offset) -> Unit)? = null,
-    onDrag: ((androidx.compose.ui.geometry.Offset) -> Unit)? = null,
-    onDragEnd: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    tileWidthOverride: Dp? = null,
-    showLabelUnderTile: Boolean = true,
-    overlayLabelInBottomMargin: Boolean = false,
-    labelFontSize: TextUnit = 11.5.sp,
-    onDirectionArrival: ((horizontal: Boolean, toward: Int) -> Unit)? = null,
-    onDirectionKey: ((horizontal: Boolean, toward: Int) -> Boolean)? = null,
-    onHitRowEnd: ((horizontal: Boolean, toward: Int) -> Boolean)? = null,
+    focusScale: Float = 1.11f,
+    onFocused: () -> Unit = {},
     focusRequester: FocusRequester? = null,
+    overlayLabelInBottomMargin: Boolean = false,
+    isHeld: Boolean = false,
+    onDragStart: ((rootPos: Offset, grabOffset: Offset) -> Unit)? = null,
+    onDragMove: ((Offset) -> Unit)? = null,
+    onDragEnd: (() -> Unit)? = null,
+    motionState: TileMotionState? = null,
+    frameTimeSec: State<Double>? = null,
+    onMotionWake: (() -> Unit)? = null,
+    tileWidthOverride: Dp? = null,
     focusProperties: (FocusProperties.() -> Unit)? = null,
 ) {
     val radius = 17.dp
-    val sizeFactor = when (config.cardSize) {
+    val sizeFactor = when (rowConfig.cardSize) {
         CardSize.COMPACT -> 106f / 126f
         CardSize.MEDIUM -> 1f
         CardSize.LARGE -> 148f / 126f
     }
     val baseWidth = tileWidthOverride?.value ?: (126f * sizeFactor)
-    val resolvedAspect = if (config.cardAspect == CardAspect.AUTO) {
+    val resolvedAspect = if (rowConfig.cardAspect == CardAspect.AUTO) {
         CardAspect.LUNAR_5_3
     } else {
-        config.cardAspect
+        rowConfig.cardAspect
     }
-    val tileWidth: Dp = baseWidth.dp
+    val tileWidth: Dp = tileWidthOverride ?: baseWidth.dp
     val tileHeight: Dp = if (tileWidthOverride != null) {
         (baseWidth / resolvedAspect.ratio).dp
     } else if (resolvedAspect == CardAspect.LUNAR_5_3) {
-        when (config.cardSize) {
+        when (rowConfig.cardSize) {
             CardSize.COMPACT -> 64.dp
             CardSize.MEDIUM -> 76.dp
             CardSize.LARGE -> 88.dp
@@ -108,7 +106,7 @@ fun AppTile(
     val bannerImage = app.bannerBitmap
     val iconImage = app.iconBitmap
 
-    val cardShape = remember(radius) { RoundedCornerShape(radius) }
+    val cardShape = RoundedCornerShape(radius)
     val backgroundBrush = remember(app.accentColor) {
         Brush.linearGradient(
             colors = listOf(
@@ -134,41 +132,51 @@ fun AppTile(
             ),
         )
     }
-    val labelStyle = remember(labelFontSize) {
-        TileLabelStyle.copy(
-            fontSize = labelFontSize,
-            lineHeight = (labelFontSize.value * 1.15f).sp,
-        )
+
+    val latestOnMotionWake = rememberUpdatedState(onMotionWake)
+    val motion: TileMotionState
+    val timeSec: State<Double>
+    val wakeMotion: () -> Unit
+    if (motionState != null && frameTimeSec != null) {
+        motion = motionState
+        timeSec = frameTimeSec
+        wakeMotion = { latestOnMotionWake.value?.invoke() }
+    } else {
+        val fallbackMotion = remember { motionState ?: TileMotionState() }
+        val fallbackWake = remember { mutableIntStateOf(0) }
+        val fallbackTime = rememberFrameTimeSec {
+            fallbackWake.intValue
+            fallbackMotion.isBusy(lunarNowSec())
+        }
+        motion = motionState ?: fallbackMotion
+        timeSec = frameTimeSec ?: fallbackTime
+        wakeMotion = {
+            val callback = latestOnMotionWake.value
+            if (callback != null) callback() else fallbackWake.intValue++
+        }
     }
 
-    val motion = remember { TileMotionState() }
-    val wake = remember { mutableIntStateOf(0) }
-    val timeSec = rememberFrameTimeSec {
-        wake.intValue
-        motion.isBusy(lunarNowSec())
-    }
-
-    val cardContent: @Composable (Modifier) -> Unit = { cardMod ->
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
         LunarInteractiveCard(
             onClick = onClick,
-            modifier = cardMod,
+            modifier = Modifier,
             shape = cardShape,
-            focusStrength = focusStrength,
             mediaMode = false,
-            tiltEnabled = tiltEnabled,
+            focusScale = focusScale,
+            tiltEnabled = true,
             onLongClick = onLongClick,
             onFocused = onFocused,
-            onDirectionArrival = onDirectionArrival,
-            onDirectionKey = onDirectionKey,
-            onHitRowEnd = onHitRowEnd,
             onDragStart = onDragStart,
-            onDrag = onDrag,
+            onDrag = onDragMove,
             onDragEnd = onDragEnd,
             focusRequester = focusRequester,
             focusProperties = focusProperties,
             motionState = motion,
             frameTimeSec = timeSec,
-            onWake = { wake.intValue++ },
+            onWake = wakeMotion,
             face = {
                 Box(
                     modifier = Modifier
@@ -232,71 +240,68 @@ fun AppTile(
                     }
                 }
             },
-            below = if (!showLabelUnderTile || overlayLabelInBottomMargin) {
+            below = if (overlayLabelInBottomMargin) {
                 null
             } else {
                 { _ ->
-                    Box(
-                        modifier = Modifier
-                            .width(tileWidth)
-                            .height(16.dp)
-                            .padding(top = 2.dp),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        Text(
-                            text = app.label,
-                            style = labelStyle,
-                            color = LunarColors.InkPrimary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .width(tileWidth)
-                                .graphicsLayer {
-                                    val lift = motion.lift.value(timeSec.value)
-                                    alpha = if (alwaysShowLabels) 1f else lift.coerceIn(0f, 1f)
-                                    translationY = if (alwaysShowLabels) {
-                                        0f
-                                    } else {
-                                        (1f - lift.coerceIn(0f, 1f)) * 2.dp.toPx()
-                                    }
-                                },
-                        )
-                    }
+                    TileLabel(
+                        label = app.label,
+                        style = TileLabelStyle,
+                        width = tileWidth,
+                        alwaysShowLabels = alwaysShowLabels,
+                        motion = motion,
+                        timeSec = timeSec,
+                    )
                 }
             },
         )
-    }
-
-    if (overlayLabelInBottomMargin) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            cardContent(Modifier)
-            Box(
+        if (overlayLabelInBottomMargin) {
+            TileLabel(
+                label = app.label,
+                style = TileLabelStyle,
+                width = tileWidth,
+                alwaysShowLabels = alwaysShowLabels,
+                motion = motion,
+                timeSec = timeSec,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .offset(y = 16.dp)
-                    .width(tileWidth)
-                    .graphicsLayer {
-                        val clampedLift = motion.lift.value(timeSec.value).coerceIn(0f, 1f)
-                        alpha = if (clampedLift < 0.01f) 0f else clampedLift
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = app.label,
-                    style = labelStyle,
-                    color = LunarColors.InkPrimary,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(tileWidth),
-                )
-            }
+                    .offset(y = 16.dp),
+            )
         }
-    } else {
-        cardContent(modifier)
     }
 }
 
-/** Shared helper for UI components that need a cached ImageBitmap from a drawable. */
-internal fun ImageBitmap.asCached(): ImageBitmap = this
+@Composable
+private fun TileLabel(
+    label: String,
+    style: TextStyle,
+    width: Dp,
+    alwaysShowLabels: Boolean,
+    motion: TileMotionState,
+    timeSec: State<Double>,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .width(width)
+            .height(16.dp)
+            .padding(top = 2.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Text(
+            text = label,
+            style = style,
+            color = LunarColors.InkPrimary,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .width(width)
+                .graphicsLayer {
+                    val lift = motion.lift.value(timeSec.value).coerceIn(0f, 1f)
+                    alpha = if (alwaysShowLabels) 1f else lift
+                    translationY = if (alwaysShowLabels) 0f else (1f - lift) * 2.dp.toPx()
+                },
+        )
+    }
+}

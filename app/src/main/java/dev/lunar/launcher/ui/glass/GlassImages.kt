@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import dev.lunar.launcher.ui.motion.smoothstep
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.max
@@ -20,7 +21,10 @@ internal object GlassImages {
     private val lock = Any()
     private var spotlight: ImageBitmap? = null
     private var coolSpotlight: ImageBitmap? = null
-    private val shines = HashMap<Long, ImageBitmap>()
+    private val shines = object : LinkedHashMap<Long, ImageBitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ImageBitmap>?): Boolean =
+            size > 8
+    }
 
     private data class ShadowKey(
         val wQuarters: Int,
@@ -138,16 +142,22 @@ internal object GlassImages {
         cornerRadiusPx: Float,
         blurRadiusPx: Float,
     ): ShadowBitmap {
-        val w = max(widthPx, 1)
-        val h = max(heightPx, 1)
-        val corner = max(cornerRadiusPx, 0f)
-        val blur = max(blurRadiusPx, 0f)
+        // Quantize first and use the exact same bucket values for both the cache key
+        // and rendering so a hit always returns identical geometry.
+        val wQuarters = (max(widthPx, 1) / 4).coerceAtLeast(1)
+        val hQuarters = (max(heightPx, 1) / 4).coerceAtLeast(1)
+        val cornerHalves = (max(cornerRadiusPx, 0f) / 2f).roundToInt()
+        val blurHalves = (max(blurRadiusPx, 0f) / 2f).roundToInt()
         val key = ShadowKey(
-            wQuarters = w / 4,
-            hQuarters = h / 4,
-            cornerHalves = (corner / 2f).roundToInt(),
-            blurHalves = (blur / 2f).roundToInt(),
+            wQuarters = wQuarters,
+            hQuarters = hQuarters,
+            cornerHalves = cornerHalves,
+            blurHalves = blurHalves,
         )
+        val w = wQuarters * 4
+        val h = hQuarters * 4
+        val corner = (cornerHalves * 2).toFloat()
+        val blur = (blurHalves * 2).toFloat()
         synchronized(lock) {
             shadowCache[key]?.let { return it }
             val pad = ceil(blur * 1.5f).toInt().coerceAtLeast(1)
@@ -173,11 +183,5 @@ internal object GlassImages {
                 shadowCache[key] = it
             }
         }
-    }
-
-    private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
-        if (edge1 <= edge0) return if (x < edge0) 0f else 1f
-        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
-        return t * t * (3f - 2f * t)
     }
 }

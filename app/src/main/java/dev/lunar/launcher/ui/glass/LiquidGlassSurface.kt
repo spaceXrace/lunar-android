@@ -20,7 +20,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -32,7 +31,6 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -41,51 +39,22 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import dev.lunar.launcher.model.GlassStyle
 import dev.lunar.launcher.ui.theme.LunarColors
 import kotlinx.coroutines.flow.first
-import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
 
-/**
- * Wraps the bitmaps from [BackdropBlurCache] as stable Compose [ImageBitmap]s once, so
- * glass surfaces never allocate a new wrapper on every draw frame.
- */
-class BackdropSet(
-    val wallpaper: ImageBitmap,
-    val glass: ImageBitmap,
-    val veil: ImageBitmap,
-    val source: WallpaperBackdrops,
-) {
-    companion object {
-        private val cache = WeakHashMap<WallpaperBackdrops, BackdropSet>()
-        private val lock = Any()
-
-        fun from(source: WallpaperBackdrops): BackdropSet = synchronized(lock) {
-            cache.getOrPut(source) {
-                BackdropSet(
-                    wallpaper = source.wallpaper.asImageBitmap(),
-                    glass = source.glassBackdrop.asImageBitmap(),
-                    veil = source.veilBackdrop.asImageBitmap(),
-                    source = source,
-                )
-            }
-        }
-    }
-}
-
 data class BackdropState(
     val backdrop: BackdropSet? = null,
-    val rootSizePx: IntSize = IntSize.Zero,
-    val glassStyle: GlassStyle = GlassStyle.LIQUID,
+    val rootSizeProvider: () -> IntSize = { IntSize.Zero },
 )
 
 /**
@@ -105,10 +74,6 @@ class PointerGuard {
     private var lastPointerPos: Offset = Offset.Zero
     private var keyNavAnchor: Offset? = null
     private var pointerHidden: Boolean = false
-
-    fun notifyScroll() {
-        lastScrollTimeMs = SystemClock.uptimeMillis()
-    }
 
     fun notifyScroll(cursorPos: Offset) {
         lastScrollTimeMs = SystemClock.uptimeMillis()
@@ -186,10 +151,13 @@ val LocalBackdropState = compositionLocalOf { BackdropState() }
 val LocalPointerGuard = compositionLocalOf { PointerGuard() }
 val LocalHomePointer = staticCompositionLocalOf<HomePointerHolder?> { null }
 
+private val DefaultGlassShape: Shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+private val ZeroPadding = PaddingValues(0.dp)
+
 private class GlassSurfaceCache {
     private var lastSize = Size.Unspecified
     private var lastShape: Shape? = null
-    private var lastStyle: GlassStyle? = null
+    private var lastDensity: Float = -1f
     private var lastDirection: LayoutDirection? = null
 
     var path: Path = Path()
@@ -199,7 +167,7 @@ private class GlassSurfaceCache {
     var bodyBrush: Brush? = null
     var rimBrush: Brush? = null
     var topLineBrush: Brush? = null
-    var arcBrush: Brush? = null
+    lateinit var arcBrush: Brush
     var cornerPx = 0f
     var minTopLinePx = 0f
     var shineWidthPx = 0
@@ -212,21 +180,21 @@ private class GlassSurfaceCache {
 
     fun update(
         shape: Shape,
-        style: GlassStyle,
         layoutDirection: LayoutDirection,
         size: Size,
         density: Density,
     ): GlassSurfaceCache {
+        val densityValue = density.density
         if (size == lastSize &&
-            shape === lastShape &&
-            style == lastStyle &&
+            shape == lastShape &&
+            densityValue == lastDensity &&
             layoutDirection == lastDirection
         ) {
             return this
         }
         lastSize = size
         lastShape = shape
-        lastStyle = style
+        lastDensity = densityValue
         lastDirection = layoutDirection
 
         val outline = shape.createOutline(size, layoutDirection, density)
@@ -262,22 +230,13 @@ private class GlassSurfaceCache {
         // Pills and capsules (wide rounded rects) are NOT circles; only true circular bounds qualify.
         isCircular = abs(size.width - size.height) <= 1f && circleCorners
 
-        tintAlpha = when (style) {
-            GlassStyle.LIQUID -> 0.30f
-            GlassStyle.FROSTED -> 0.48f
-            GlassStyle.MINIMAL -> 0.62f
-        }
-        val sheen = when (style) {
-            GlassStyle.LIQUID -> 1f
-            GlassStyle.FROSTED -> 0.8f
-            GlassStyle.MINIMAL -> 0.55f
-        }
+        tintAlpha = 0.30f
         sheenBrush = Brush.linearGradient(
             colorStops = arrayOf(
-                0f to Color.White.copy(alpha = 0.20f * sheen),
+                0f to Color.White.copy(alpha = 0.20f),
                 0.28f to Color.Transparent,
                 0.72f to Color.Transparent,
-                1f to Color.White.copy(alpha = 0.075f * sheen),
+                1f to Color.White.copy(alpha = 0.075f),
             ),
             start = Offset(0f, 0f),
             end = Offset(size.width, size.height),
@@ -340,21 +299,20 @@ private class GlassSurfaceCache {
 @Composable
 fun LiquidGlassSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-    style: GlassStyle = LocalBackdropState.current.glassStyle,
+    shape: Shape = DefaultGlassShape,
     isDock: Boolean = false,
     shineProvider: (() -> Float)? = null,
     shineAlphaProvider: (() -> Float)? = null,
     rimStrength: Float = 1f,
     tintOverride: Color? = null,
     backdropRectProvider: (() -> Rect)? = null,
-    contentPadding: PaddingValues = PaddingValues(0.dp),
+    contentPadding: PaddingValues = ZeroPadding,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val backdropState = LocalBackdropState.current
     val boundsRef = remember { BoundsRef() }
-    val drawCache = remember(shape, style) { GlassSurfaceCache() }
+    val drawCache = remember(shape) { GlassSurfaceCache() }
 
     Box(
         modifier = modifier
@@ -364,7 +322,6 @@ fun LiquidGlassSurface(
             .drawWithCache {
                 val cache = drawCache.update(
                     shape = shape,
-                    style = style,
                     layoutDirection = layoutDirection,
                     size = size,
                     density = this,
@@ -375,7 +332,7 @@ fun LiquidGlassSurface(
                     val safeRim = rimStrength.coerceIn(0f, 1f)
                     clipPath(cache.path) {
                         val backdrop = backdropState.backdrop
-                        val root = backdropState.rootSizePx
+                        val root = backdropState.rootSizeProvider()
                         if (backdrop != null && root.width > 0 && root.height > 0 && bounds.width > 0f) {
                             val image = backdrop.glass
                             val sx = image.width.toFloat() / root.width.toFloat()
@@ -405,10 +362,7 @@ fun LiquidGlassSurface(
 
                         drawRect(color = Color.Black.copy(alpha = cache.tintAlpha))
                         if (tintOverride != null) {
-                            drawRect(color = tintOverride.copy(alpha = tintOverride.alpha.coerceIn(0f, 1f)))
-                        }
-                        if (style == GlassStyle.FROSTED) {
-                            drawRect(color = Color.White.copy(alpha = 0.055f))
+                            drawRect(color = tintOverride)
                         }
                         cache.sheenBrush?.let { drawRect(brush = it) }
                         cache.bodyBrush?.let { drawRect(brush = it) }
@@ -470,9 +424,7 @@ fun LiquidGlassSurface(
                                 (size.height - inset * 2f).coerceAtLeast(1f),
                             )
                             drawArc(
-                                brush = cache.arcBrush ?: Brush.horizontalGradient(
-                                    listOf(Color.Transparent, Color.White, Color.Transparent),
-                                ),
+                                brush = cache.arcBrush,
                                 startAngle = 200f,
                                 sweepAngle = 140f,
                                 useCenter = false,
@@ -493,10 +445,6 @@ fun LiquidGlassSurface(
     }
 }
 
-/** Convenience helper for rounded-rect glass surfaces. */
-fun glassShape(radius: Dp = 18.dp): Shape =
-    androidx.compose.foundation.shape.RoundedCornerShape(radius)
-
 /**
  * Smooth mouse-wheel scroll for smooth TV magic-remote wheels. Accumulates wheel deltas and
  * drains them over frames with exponential ease-out via raw deltas, avoiding janky per-notch
@@ -513,6 +461,7 @@ fun Modifier.lunarWheelScroll(
     val pendingPx = remember(state) { FloatArray(1) }
     val wake = remember(state) { mutableIntStateOf(0) }
     val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val density = LocalDensity.current
 
     LaunchedEffect(state) {
         while (true) {
@@ -545,7 +494,7 @@ fun Modifier.lunarWheelScroll(
 
     return this
         .onGloballyPositioned { coordsRef[0] = it }
-        .pointerInput(state, orientation, consumeOnlyIfCanScroll) {
+        .pointerInput(state, orientation, Triple(consumeOnlyIfCanScroll, stepDp, density)) {
             val stepPx = stepDp.toPx()
             awaitPointerEventScope {
                 while (true) {

@@ -1,20 +1,20 @@
 package dev.lunar.launcher.ui.components
 
+import android.os.SystemClock
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusProperties
@@ -46,6 +46,7 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -54,8 +55,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
-import dev.lunar.launcher.model.FocusStrength
 import dev.lunar.launcher.ui.glass.GlassImages
 import dev.lunar.launcher.ui.glass.LocalHomePointer
 import dev.lunar.launcher.ui.glass.LocalPointerGuard
@@ -71,12 +70,41 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-data class CardInteractionState(
-    val isFocused: Boolean,
-    val isHovered: Boolean,
-    val isPressed: Boolean,
-) {
-    val isActive: Boolean get() = isFocused || isHovered
+/**
+ * Per-card interaction state backed by snapshot state holders. Callers that do not read these
+ * getters (for example [AppTile] and [MediaCard]) never recompose when focus/hover/press change.
+ */
+@Stable
+class CardInteractionState {
+    internal val focusedState: MutableState<Boolean> = mutableStateOf(false)
+    internal val hoveredState: MutableState<Boolean> = mutableStateOf(false)
+    internal val pressedState: MutableState<Boolean> = mutableStateOf(false)
+    internal val activeState: MutableState<Boolean> = mutableStateOf(false)
+
+    val isFocused: Boolean get() = focusedState.value
+    val isHovered: Boolean get() = hoveredState.value
+    val isPressed: Boolean get() = pressedState.value
+    val isActive: Boolean get() = activeState.value
+
+    internal fun setFocused(value: Boolean) {
+        if (focusedState.value != value) {
+            focusedState.value = value
+            activeState.value = value || hoveredState.value
+        }
+    }
+
+    internal fun setHovered(value: Boolean) {
+        if (hoveredState.value != value) {
+            hoveredState.value = value
+            activeState.value = focusedState.value || value
+        }
+    }
+
+    internal fun setPressed(value: Boolean) {
+        if (pressedState.value != value) {
+            pressedState.value = value
+        }
+    }
 }
 
 /**
@@ -90,12 +118,14 @@ class FocusTravelTracker {
     var toward: Int = 1
         private set
     private var pending = false
+    private var pendingAtMs = 0L
     private var lastHoverCenter: Offset? = null
 
     fun noteDirection(horizontal: Boolean, toward: Int) {
         this.horizontal = horizontal
         this.toward = if (toward >= 0) 1 else -1
         pending = true
+        pendingAtMs = SystemClock.uptimeMillis()
     }
 
     fun noteHoverEnter(center: Offset) {
@@ -112,6 +142,7 @@ class FocusTravelTracker {
                     toward = if (dy >= 0f) 1 else -1
                 }
                 pending = true
+                pendingAtMs = SystemClock.uptimeMillis()
             }
         }
         lastHoverCenter = center
@@ -120,24 +151,69 @@ class FocusTravelTracker {
     fun consume(): Pair<Boolean, Int>? {
         if (!pending) return null
         pending = false
+        if (SystemClock.uptimeMillis() - pendingAtMs > DIRECTION_EXPIRY_MS) return null
         return horizontal to toward
+    }
+
+    companion object {
+        private const val DIRECTION_EXPIRY_MS = 150L
     }
 }
 
 val LocalFocusTravel = compositionLocalOf { FocusTravelTracker() }
 
-/** Single lightweight pointer state read only in draw / graphicsLayer phases. */
-data class PointerGlowState(
-    val localPos: Offset = Offset.Zero,
-    val nx: Float = 0f,
-    val ny: Float = 0f,
-    val isHovered: Boolean = false,
-)
+/**
+ * Plain non-snapshot cursor holder read only inside graphicsLayer / draw lambdas.
+ * [version] bumps invalidate only the layer/draw phase, never composition.
+ */
+internal class PointerGlowHolder {
+    var active: Boolean = false
+    var posX: Float = 0f
+    var posY: Float = 0f
+    var nx: Float = 0f
+    var ny: Float = 0f
+    val version = mutableIntStateOf(0)
+
+    fun moveTo(posX: Float, posY: Float, nx: Float, ny: Float) {
+        this.active = true
+        this.posX = posX
+        this.posY = posY
+        this.nx = nx
+        this.ny = ny
+        version.intValue++
+    }
+
+    fun moveTo(posX: Float, posY: Float) {
+        moveTo(posX, posY, 0f, 0f)
+    }
+
+    fun clear() {
+        if (!active && posX == 0f && posY == 0f) return
+        active = false
+        posX = 0f
+        posY = 0f
+        nx = 0f
+        ny = 0f
+        version.intValue++
+    }
+}
+
+/** Plain holder for press/drag bookkeeping shared by focus, key and pointer handlers. */
+private class PressState {
+    var pressStart: Offset? = null
+    var pressJob: Job? = null
+    var keyPressJob: Job? = null
+    var longFired: Boolean = false
+    var keyLongFired: Boolean = false
+    var dragging: Boolean = false
+}
 
 private class CardDrawCache {
     private var lastSize = Size.Unspecified
     private var lastShape: Shape? = null
     private var lastDirection: LayoutDirection? = null
+    private var lastDensity = -1f
+    private var lastFontScale = -1f
 
     var path = Path()
     var cornerPx = 0f
@@ -152,10 +228,20 @@ private class CardDrawCache {
         layoutDirection: LayoutDirection,
         density: Density,
     ): CardDrawCache {
-        if (size == lastSize && shape === lastShape && layoutDirection == lastDirection) return this
+        if (
+            size == lastSize &&
+            shape == lastShape &&
+            layoutDirection == lastDirection &&
+            density.density == lastDensity &&
+            density.fontScale == lastFontScale
+        ) {
+            return this
+        }
         lastSize = size
         lastShape = shape
         lastDirection = layoutDirection
+        lastDensity = density.density
+        lastFontScale = density.fontScale
         val outline = shape.createOutline(size, layoutDirection, density)
         val nextPath = Path()
         var corner = with(density) { 17.dp.toPx() }
@@ -244,7 +330,7 @@ private class HoverDynamics {
     var isSettled = true
 }
 
-/** Advances [dyn] toward the given targets and returns true when the ticker must wake. */
+/** Advances [dyn] toward the given targets. */
 private fun advanceHover(
     dyn: HoverDynamics,
     targetHover: Float,
@@ -255,7 +341,7 @@ private fun advanceHover(
     targetSpotX: Float,
     targetSpotY: Float,
     nowSec: Double,
-): Boolean {
+) {
     val wasSettled = dyn.isSettled
     val dt = if (wasSettled) {
         1f / 60f
@@ -304,7 +390,6 @@ private fun advanceHover(
         }
         dyn.isSettled = true
     }
-    return wasSettled && !dyn.isSettled
 }
 
 private fun keyDirection(key: Key): Pair<Boolean, Int>? = when (key) {
@@ -313,6 +398,13 @@ private fun keyDirection(key: Key): Pair<Boolean, Int>? = when (key) {
     Key.DirectionUp -> false to -1
     Key.DirectionDown -> false to 1
     else -> null
+}
+
+private fun Modifier.activeZIndex(active: () -> Boolean): Modifier = this.layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) {
+        placeable.place(x = 0, y = 0, zIndex = if (active()) 10f else 0f)
+    }
 }
 
 /**
@@ -324,12 +416,11 @@ fun LunarInteractiveCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = remember { RoundedCornerShape(17.dp) },
-    focusStrength: FocusStrength = FocusStrength.LUNAR,
     mediaMode: Boolean = false,
+    focusScale: Float = if (mediaMode) 1.08f else 1.11f,
     tiltEnabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onFocused: () -> Unit = {},
-    onDirectionArrival: ((horizontal: Boolean, toward: Int) -> Unit)? = null,
     onHitRowEnd: ((horizontal: Boolean, toward: Int) -> Boolean)? = null,
     focusRequester: FocusRequester? = null,
     focusProperties: (FocusProperties.() -> Unit)? = null,
@@ -355,67 +446,82 @@ fun LunarInteractiveCard(
     val latestOnClick = rememberUpdatedState(onClick)
     val latestOnLongClick = rememberUpdatedState(onLongClick)
     val latestOnFocused = rememberUpdatedState(onFocused)
-    val latestOnDirectionArrival = rememberUpdatedState(onDirectionArrival)
     val latestOnHitRowEnd = rememberUpdatedState(onHitRowEnd)
     val latestOnDirectionKey = rememberUpdatedState(onDirectionKey)
     val latestOnDragStart = rememberUpdatedState(onDragStart)
     val latestOnDrag = rememberUpdatedState(onDrag)
     val latestOnDragEnd = rememberUpdatedState(onDragEnd)
+    val latestRequester = rememberUpdatedState(resolvedRequester)
+    val latestOnWake = rememberUpdatedState(onWake)
 
-    var isFocused by remember { mutableStateOf(false) }
-    var isHovered by remember { mutableStateOf(false) }
-    var isPressed by remember { mutableStateOf(false) }
-    val pointerState = remember { mutableStateOf(PointerGlowState()) }
+    val interaction = remember { CardInteractionState() }
+    val pointerState = remember { PointerGlowHolder() }
+    val press = remember { PressState() }
     val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val liftHolder = remember { FloatArray(1) }
 
-    val fallbackMotion = remember { TileMotionState() }
-    val motion = motionState ?: fallbackMotion
-    val fallbackWake = remember { mutableIntStateOf(0) }
-    val fallbackTime = rememberFrameTimeSec {
-        fallbackWake.intValue
-        fallbackMotion.isBusy(lunarNowSec())
-    }
-    val timeSec = frameTimeSec ?: fallbackTime
-    val wakeMotion: () -> Unit = {
-        if (onWake != null) onWake() else fallbackWake.intValue++
-    }
     val hoverDynamics = remember { HoverDynamics() }
     val hoverWake = remember { mutableIntStateOf(0) }
     val hoverTimeSec = rememberFrameTimeSec {
         hoverWake.intValue
         !hoverDynamics.isSettled
     }
+
+    val motion: TileMotionState
+    val timeSec: State<Double>
+    val wakeMotion: () -> Unit
+    if (motionState != null && frameTimeSec != null) {
+        motion = motionState
+        timeSec = frameTimeSec
+        wakeMotion = { latestOnWake.value?.invoke() }
+    } else {
+        val fallbackMotion = remember { motionState ?: TileMotionState() }
+        val fallbackWake = remember { mutableIntStateOf(0) }
+        val fallbackTime = rememberFrameTimeSec {
+            fallbackWake.intValue
+            fallbackMotion.isBusy(lunarNowSec())
+        }
+        motion = motionState ?: fallbackMotion
+        timeSec = frameTimeSec ?: fallbackTime
+        wakeMotion = {
+            val callback = latestOnWake.value
+            if (callback != null) callback() else fallbackWake.intValue++
+        }
+    }
+
+    fun wakeHover() {
+        hoverDynamics.isSettled = false
+        hoverWake.intValue++
+    }
+
+    fun cancelPress() {
+        press.pressJob?.cancel()
+        press.pressJob = null
+        press.keyPressJob?.cancel()
+        press.keyPressJob = null
+        press.pressStart = null
+        press.longFired = false
+        press.keyLongFired = false
+        press.dragging = false
+        interaction.setPressed(false)
+    }
+
     val attractRadiusPx = with(density) { 58.dp.toPx() }
     val magMaxX = with(density) { 3.2.dp.toPx() }
     val magMaxY = with(density) { 2.4.dp.toPx() }
-
-    var keyPressJob by remember { mutableStateOf<Job?>(null) }
-    var keyLongFired by remember { mutableStateOf(false) }
-
-    val focusScale = when (focusStrength) {
-        FocusStrength.SUBTLE -> 1.06f
-        FocusStrength.LUNAR -> if (mediaMode) 1.08f else 1.11f
-        FocusStrength.STRONG -> 1.15f
-    }
     val risePerUnitPx = with(density) { 4.dp.toPx() }
-
-    val interaction = CardInteractionState(
-        isFocused = isFocused,
-        isHovered = isHovered,
-        isPressed = isPressed,
-    )
 
     val drawCache = remember(shape) { CardDrawCache() }
 
-    Column(modifier = modifier.zIndex(if (isFocused || isHovered) 10f else 0f)) {
+    Column(modifier = modifier.activeZIndex { interaction.isActive }) {
         Box(
             modifier = Modifier
                 .graphicsLayer {
                     val now = timeSec.value
                     val hoverNow = hoverTimeSec.value
                     if (homePointer != null) homePointer.versionState.intValue
+                    pointerState.version.intValue
                     val t = motion.transform(now, liftRisePerUnitPx = -risePerUnitPx)
-                    val ps = pointerState.value
                     val w = size.width
                     val h = size.height
 
@@ -427,12 +533,12 @@ fun LunarInteractiveCard(
                     var targetSpotX = hoverDynamics.spotX
                     var targetSpotY = hoverDynamics.spotY
 
-                    if (ps.isHovered) {
+                    if (pointerState.active) {
                         targetHover = 1f
-                        targetNx = ps.nx
-                        targetNy = ps.ny
-                        targetSpotX = ps.localPos.x.coerceIn(0f, w)
-                        targetSpotY = ps.localPos.y.coerceIn(0f, h)
+                        targetNx = pointerState.nx
+                        targetNy = pointerState.ny
+                        targetSpotX = pointerState.posX.coerceIn(0f, w)
+                        targetSpotY = pointerState.posY.coerceIn(0f, h)
                     } else if (homePointer != null && homePointer.active) {
                         val p = homePointer.rootPos
                         val coords = coordsRef[0]
@@ -465,23 +571,20 @@ fun LunarInteractiveCard(
                             }
                         }
                     }
-                    if (
-                        advanceHover(
-                            dyn = hoverDynamics,
-                            targetHover = targetHover,
-                            targetNx = targetNx,
-                            targetNy = targetNy,
-                            targetMagX = targetMagX,
-                            targetMagY = targetMagY,
-                            targetSpotX = targetSpotX,
-                            targetSpotY = targetSpotY,
-                            nowSec = hoverNow,
-                        )
-                    ) {
-                        hoverWake.intValue++
-                    }
+                    advanceHover(
+                        dyn = hoverDynamics,
+                        targetHover = targetHover,
+                        targetNx = targetNx,
+                        targetNy = targetNy,
+                        targetMagX = targetMagX,
+                        targetMagY = targetMagY,
+                        targetSpotX = targetSpotX,
+                        targetSpotY = targetSpotY,
+                        nowSec = hoverNow,
+                    )
 
                     val lift = t.lift.coerceAtLeast(0f)
+                    liftHolder[0] = lift
                     val baseScale = 1f + (focusScale - 1f) * lift
                     scaleX = t.scaleX * baseScale
                     scaleY = t.scaleY * baseScale
@@ -511,12 +614,12 @@ fun LunarInteractiveCard(
                     val hoverStrokePx = 1.1.dp.toPx()
                     onDrawWithContent {
                         val contentScope = this
-                        val now = timeSec.value
+                        timeSec.value
                         hoverTimeSec.value
+                        pointerState.version.intValue
                         if (homePointer != null) homePointer.versionState.intValue
-                        val t = motion.transform(now, liftRisePerUnitPx = -risePerUnitPx)
+                        val lift = liftHolder[0]
                         val hoverHere = hoverDynamics.hoverAmt.coerceIn(0f, 1f)
-                        val lift = t.lift.coerceAtLeast(0f)
                         val w = size.width
                         val h = size.height
 
@@ -618,25 +721,25 @@ fun LunarInteractiveCard(
                 )
                 .onFocusChanged { state ->
                     val focusedNow = state.isFocused
-                    if (focusedNow != isFocused) {
-                        isFocused = focusedNow
+                    if (focusedNow != interaction.isFocused) {
+                        interaction.setFocused(focusedNow)
                         val now = lunarNowSec()
                         if (!focusedNow) {
-                            // Focus moved elsewhere: clear any hover so the card never stays lifted/labeled.
-                            isHovered = false
-                            pointerState.value = PointerGlowState()
-                            isPressed = false
+                            // Focus moved elsewhere: clear any hover/press so the card never stays lifted/labeled.
+                            interaction.setHovered(false)
+                            pointerState.clear()
+                            cancelPress()
                             motion.setFocus(false, now)
                         } else {
                             motion.setFocus(true, now)
                             val direction = travelTracker.consume()
                             if (direction != null) {
                                 motion.arrived(direction.first, direction.second, now)
-                                latestOnDirectionArrival.value?.invoke(direction.first, direction.second)
                             }
                             latestOnFocused.value()
                         }
                         wakeMotion()
+                        wakeHover()
                     }
                 }
                 .onPreviewKeyEvent { event ->
@@ -662,17 +765,22 @@ fun LunarInteractiveCard(
                     when (event.type) {
                         KeyEventType.KeyDown -> {
                             if (event.nativeKeyEvent.repeatCount == 0) {
-                                isPressed = true
+                                interaction.setPressed(true)
                                 motion.pressed(lunarNowSec())
                                 wakeMotion()
-                                keyLongFired = false
-                                keyPressJob?.cancel()
+                                press.keyLongFired = false
+                                press.keyPressJob?.cancel()
+                                press.keyPressJob = null
                                 if (latestOnLongClick.value != null) {
-                                    keyPressJob = scope.launch {
+                                    press.keyPressJob = scope.launch {
                                         delay(LONG_PRESS_MS)
-                                        if (isPressed && !keyLongFired) {
-                                            keyLongFired = true
-                                            isPressed = false
+                                        if (
+                                            interaction.isPressed &&
+                                            interaction.isFocused &&
+                                            !press.keyLongFired
+                                        ) {
+                                            press.keyLongFired = true
+                                            interaction.setPressed(false)
                                             latestOnLongClick.value?.invoke()
                                         }
                                     }
@@ -682,14 +790,14 @@ fun LunarInteractiveCard(
                         }
 
                         KeyEventType.KeyUp -> {
-                            keyPressJob?.cancel()
-                            keyPressJob = null
-                            val wasPressed = isPressed
-                            isPressed = false
-                            if (!keyLongFired && wasPressed) {
+                            press.keyPressJob?.cancel()
+                            press.keyPressJob = null
+                            val wasPressed = interaction.isPressed
+                            interaction.setPressed(false)
+                            if (!press.keyLongFired && wasPressed) {
                                 latestOnClick.value()
                             }
-                            keyLongFired = false
+                            press.keyLongFired = false
                             true
                         }
 
@@ -697,27 +805,16 @@ fun LunarInteractiveCard(
                     }
                 }
                 .pointerInput(Unit) {
-                    val nodeWidth = size.width.toFloat().coerceAtLeast(1f)
-                    val nodeHeight = size.height.toFloat().coerceAtLeast(1f)
-                    fun updatePointer(local: Offset) {
-                        val nx = ((local.x / nodeWidth) * 2f - 1f).coerceIn(-1f, 1f)
-                        val ny = ((local.y / nodeHeight) * 2f - 1f).coerceIn(-1f, 1f)
-                        pointerState.value = PointerGlowState(
-                            localPos = local,
-                            nx = nx,
-                            ny = ny,
-                            isHovered = true,
-                        )
-                    }
-                    fun setInactivePointer() {
-                        pointerState.value = PointerGlowState()
-                    }
                     coroutineScope {
                         awaitPointerEventScope {
-                            var pressStart: Offset? = null
-                            var longFired = false
-                            var dragging = false
-                            var pressJob: Job? = null
+                            fun updatePointer(local: Offset) {
+                                val nodeWidth = size.width.toFloat().coerceAtLeast(1f)
+                                val nodeHeight = size.height.toFloat().coerceAtLeast(1f)
+                                val nx = ((local.x / nodeWidth) * 2f - 1f).coerceIn(-1f, 1f)
+                                val ny = ((local.y / nodeHeight) * 2f - 1f).coerceIn(-1f, 1f)
+                                pointerState.moveTo(local.x, local.y, nx, ny)
+                                wakeHover()
+                            }
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull() ?: continue
@@ -729,21 +826,19 @@ fun LunarInteractiveCard(
                                     localPos
                                 }
                                 if (pointerGuard.isPointerHidden()) {
-                                    if (isHovered) {
-                                        isHovered = false
-                                        setInactivePointer()
+                                    if (interaction.isHovered) {
+                                        interaction.setHovered(false)
+                                        pointerState.clear()
                                         val now = lunarNowSec()
-                                        motion.setFocus(isFocused, now)
+                                        motion.setFocus(interaction.isFocused, now)
                                         wakeMotion()
+                                        wakeHover()
                                     }
-                                    if (dragging) {
+                                    if (press.dragging) {
+                                        press.dragging = false
                                         latestOnDragEnd.value?.invoke()
-                                        dragging = false
                                     }
-                                    pressJob?.cancel()
-                                    pressJob = null
-                                    pressStart = null
-                                    isPressed = false
+                                    cancelPress()
                                     continue
                                 }
                                 when (event.type) {
@@ -752,33 +847,33 @@ fun LunarInteractiveCard(
                                             if (coords != null && coords.isAttached) {
                                                 travelTracker.noteHoverEnter(coords.boundsInRoot().center)
                                             }
-                                            isHovered = true
+                                            interaction.setHovered(true)
                                             updatePointer(localPos)
                                             val now = lunarNowSec()
                                             motion.setFocus(true, now)
                                             wakeMotion()
-                                            if (isFocused) {
+                                            if (interaction.isFocused) {
                                                 latestOnFocused.value()
                                             } else {
-                                                runCatching { resolvedRequester.requestFocus() }
+                                                runCatching { latestRequester.value.requestFocus() }
                                             }
                                         }
                                     }
 
                                     PointerEventType.Move -> {
-                                        if (!isHovered) {
+                                        if (!interaction.isHovered) {
                                             // Recover hover after scrolling once the cursor is accepted again.
                                             if (pointerGuard.shouldAcceptEnter(rootPos)) {
                                                 if (coords != null && coords.isAttached) {
                                                     travelTracker.noteHoverEnter(coords.boundsInRoot().center)
                                                 }
-                                                isHovered = true
+                                                interaction.setHovered(true)
                                                 updatePointer(localPos)
                                                 val now = lunarNowSec()
                                                 motion.setFocus(true, now)
                                                 wakeMotion()
-                                                if (!isFocused) {
-                                                    runCatching { resolvedRequester.requestFocus() }
+                                                if (!interaction.isFocused) {
+                                                    runCatching { latestRequester.value.requestFocus() }
                                                 }
                                             }
                                         } else {
@@ -787,16 +882,18 @@ fun LunarInteractiveCard(
                                         }
                                         val primaryDown = change.pressed ||
                                             event.buttons.isPrimaryPressed
-                                        val start = pressStart
+                                        val start = press.pressStart
                                         if (start != null) {
                                             val drag = (localPos - start).getDistance()
                                             if (drag > DRAG_CANCEL_PX * densityScale) {
-                                                pressJob?.cancel()
-                                                pressJob = null
-                                                pressStart = null
-                                                isPressed = false
+                                                press.pressJob?.cancel()
+                                                press.pressJob = null
+                                                press.pressStart = null
+                                                interaction.setPressed(false)
                                                 if (latestOnDragStart.value != null) {
-                                                    dragging = true
+                                                    press.dragging = true
+                                                    val nodeWidth = size.width.toFloat().coerceAtLeast(1f)
+                                                    val nodeHeight = size.height.toFloat().coerceAtLeast(1f)
                                                     val grabOffset = Offset(
                                                         localPos.x - nodeWidth * 0.5f,
                                                         localPos.y - nodeHeight * 0.5f,
@@ -804,18 +901,20 @@ fun LunarInteractiveCard(
                                                     latestOnDragStart.value?.invoke(rootPos, grabOffset)
                                                 }
                                             }
-                                        } else if (longFired && primaryDown && !dragging && latestOnDragStart.value != null) {
-                                            dragging = true
+                                        } else if (press.longFired && primaryDown && !press.dragging && latestOnDragStart.value != null) {
+                                            press.dragging = true
+                                            val nodeWidth = size.width.toFloat().coerceAtLeast(1f)
+                                            val nodeHeight = size.height.toFloat().coerceAtLeast(1f)
                                             val grabOffset = Offset(
                                                 localPos.x - nodeWidth * 0.5f,
                                                 localPos.y - nodeHeight * 0.5f,
                                             )
                                             latestOnDragStart.value?.invoke(rootPos, grabOffset)
                                         }
-                                        if (dragging) {
+                                        if (press.dragging) {
                                             if (!primaryDown) {
-                                                dragging = false
-                                                longFired = false
+                                                press.dragging = false
+                                                press.longFired = false
                                                 latestOnDragEnd.value?.invoke()
                                             } else {
                                                 latestOnDrag.value?.invoke(rootPos)
@@ -824,38 +923,45 @@ fun LunarInteractiveCard(
                                     }
 
                                     PointerEventType.Exit -> {
-                                        if (isHovered) {
-                                            isHovered = false
-                                            setInactivePointer()
+                                        if (interaction.isHovered) {
+                                            interaction.setHovered(false)
+                                            pointerState.clear()
                                             val now = lunarNowSec()
-                                            motion.setFocus(isFocused, now)
+                                            motion.setFocus(interaction.isFocused, now)
                                             wakeMotion()
+                                            wakeHover()
                                         }
-                                        if (!dragging) {
-                                            pressJob?.cancel()
-                                            pressJob = null
-                                            pressStart = null
-                                            isPressed = false
+                                        if (press.dragging) {
+                                            press.dragging = false
+                                            latestOnDragEnd.value?.invoke()
                                         }
+                                        cancelPress()
                                     }
 
                                     PointerEventType.Press -> {
                                         if (change.pressed) {
-                                            isPressed = true
-                                            dragging = false
+                                            interaction.setPressed(true)
+                                            press.dragging = false
+                                            press.longFired = false
                                             motion.pressed(lunarNowSec())
                                             wakeMotion()
-                                            pressStart = localPos
-                                            longFired = false
-                                            runCatching { resolvedRequester.requestFocus() }
-                                            pressJob?.cancel()
+                                            press.pressStart = localPos
+                                            runCatching { latestRequester.value.requestFocus() }
+                                            press.pressJob?.cancel()
+                                            press.pressJob = null
                                             if (latestOnLongClick.value != null) {
-                                                pressJob = launch {
+                                                press.pressJob = launch {
                                                     delay(LONG_PRESS_MS)
-                                                    if (pressStart != null && !longFired) {
-                                                        longFired = true
-                                                        pressStart = null
-                                                        isPressed = false
+                                                    if (
+                                                        interaction.isPressed &&
+                                                        interaction.isFocused &&
+                                                        press.pressStart != null &&
+                                                        !press.longFired &&
+                                                        !press.dragging
+                                                    ) {
+                                                        press.longFired = true
+                                                        press.pressStart = null
+                                                        interaction.setPressed(false)
                                                         latestOnLongClick.value?.invoke()
                                                     }
                                                 }
@@ -864,24 +970,24 @@ fun LunarInteractiveCard(
                                     }
 
                                     PointerEventType.Release -> {
-                                        val start = pressStart
-                                        pressJob?.cancel()
-                                        pressJob = null
-                                        isPressed = false
-                                        if (dragging) {
-                                            dragging = false
-                                            pressStart = null
-                                            longFired = false
+                                        val start = press.pressStart
+                                        press.pressJob?.cancel()
+                                        press.pressJob = null
+                                        interaction.setPressed(false)
+                                        if (press.dragging) {
+                                            press.dragging = false
+                                            press.pressStart = null
+                                            press.longFired = false
                                             latestOnDragEnd.value?.invoke()
                                         } else {
-                                            if (start != null && !longFired) {
+                                            if (start != null && !press.longFired) {
                                                 val drag = (localPos - start).getDistance()
                                                 if (drag <= DRAG_CANCEL_PX * densityScale) {
                                                     latestOnClick.value()
                                                 }
                                             }
-                                            pressStart = null
-                                            longFired = false
+                                            press.pressStart = null
+                                            press.longFired = false
                                         }
                                     }
                                 }

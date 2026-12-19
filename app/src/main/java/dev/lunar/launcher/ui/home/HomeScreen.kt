@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package dev.lunar.launcher.ui.home
 
 import android.content.Intent
@@ -15,13 +17,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,10 +30,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -41,7 +38,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -52,9 +48,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -72,36 +69,30 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import kotlin.math.roundToInt
 import dev.lunar.launcher.data.AppRepository
 import dev.lunar.launcher.data.ConfigRepository
 import dev.lunar.launcher.data.TvChannelRepository
 import dev.lunar.launcher.model.AppEntry
-import dev.lunar.launcher.model.GlassStyle
+import dev.lunar.launcher.model.HomeConfig
 import dev.lunar.launcher.model.MediaProgram
 import dev.lunar.launcher.model.RowKind
 import dev.lunar.launcher.model.TvChannelInfo
 import dev.lunar.launcher.ui.components.FocusTravelTracker
 import dev.lunar.launcher.ui.components.GlassPillButton
 import dev.lunar.launcher.ui.components.LocalFocusTravel
+import dev.lunar.launcher.ui.glass.BackdropBlurCache
 import dev.lunar.launcher.ui.glass.BackdropSet
 import dev.lunar.launcher.ui.glass.BackdropState
-import dev.lunar.launcher.ui.glass.BackdropBlurCache
 import dev.lunar.launcher.ui.glass.HomePointerHolder
 import dev.lunar.launcher.ui.glass.LiquidGlassSurface
 import dev.lunar.launcher.ui.glass.LocalBackdropState
@@ -122,9 +113,12 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private const val FRAMEWORK_SETTINGS_STUB_PACKAGE = "com.google.android.tv.frameworkpackagestubs"
+private const val DOCK_TO_DRAWER_DEBOUNCE_MS = 220L
+
 @Composable
 fun HomeScreen(
-    config: dev.lunar.launcher.model.HomeConfig,
+    config: HomeConfig,
     apps: List<AppEntry>,
     channels: List<TvChannelInfo>,
     previewPrograms: List<MediaProgram>,
@@ -145,56 +139,77 @@ fun HomeScreen(
     val homePointer = remember { HomePointerHolder() }
     val focusTravel = remember { FocusTravelTracker() }
     val firstRowFocusRequester = remember { FocusRequester() }
-    var dockHeightPx by remember { mutableIntStateOf(0) }
-    var initialFocusRequested by remember { mutableStateOf(false) }
+    val reorder = remember(configRepo) { HomeReorderController(configRepo) }
+
     val appearance = config.appearance
     val wallpaperId = appearance.wallpaperId
 
-    var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
     var allAppsOpen by remember { mutableStateOf(false) }
     var allAppsWereOpen by remember { mutableStateOf(false) }
     var overlayComposed by remember { mutableStateOf(false) }
     val expandProgress = remember { Animatable(0f) }
-    var dockRestingBounds by remember { mutableStateOf(Rect.Zero) }
-    var activeReorderPkg by remember { mutableStateOf<String?>(null) }
-    var activeDragPkg by remember { mutableStateOf<String?>(null) }
-    // Plain refs track the pointer gesture synchronously so the root pointerInput never
-    // depends on a recomposition to notice a drag start/end or a pointer release.
-    val dragActivePkgRef = remember { arrayOfNulls<String>(1) }
-    val dragPointerDownRef = remember { booleanArrayOf(false) }
-    val dragAllAppsOpenRef = remember { booleanArrayOf(false) }
-    val visibleAppsRef = remember { arrayOf<List<AppEntry>>(emptyList()) }
-    val dockToDrawerKeyGuardMs = remember { longArrayOf(0L) }
-    val dragPointerPos = remember { mutableStateOf<Offset?>(null) }
-    var dragGrabOffset by remember { mutableStateOf(Offset.Zero) }
-    val lastDragSwapMs = remember { longArrayOf(0L) }
-    // Fixed grid cell geometry captured at drag start so animated item rects
-    // (animateItem placement spring) can never make hit-testing oscillate.
-    val dragGridGeom = remember { floatArrayOf(0f, 0f, 0f, 0f) }
-    val dragGridGeomValid = remember { booleanArrayOf(false) }
-    var originalDockPackages by remember { mutableStateOf<List<String>?>(null) }
-    var originalDrawerOrder by remember { mutableStateOf<List<String>?>(null) }
-    val dockSlotCoords = remember { mutableMapOf<String, LayoutCoordinates>() }
-    val drawerSlotCoords = remember { mutableMapOf<String, LayoutCoordinates>() }
-    val dockContainerCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val drawerGridCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    var customizeOpen by remember { mutableStateOf(false) }
+    var settingsWereOpen by remember { mutableStateOf(false) }
+    var editingRowId by remember { mutableStateOf<String?>(null) }
+    var contextMenuTarget by remember { mutableStateOf<ContextMenuTarget?>(null) }
+    var initialFocusRequested by remember { mutableStateOf(false) }
     var lastDockCol by remember { mutableIntStateOf(0) }
     var pendingReturnDockCol by remember { mutableIntStateOf(-1) }
     var dockFocusTrigger by remember { mutableIntStateOf(0) }
     var dockFocusCol by remember { mutableIntStateOf(0) }
     var drawerFocusTrigger by remember { mutableIntStateOf(0) }
     var drawerFocusIndex by remember { mutableIntStateOf(0) }
-    var customizeOpen by remember { mutableStateOf(false) }
-    var settingsWereOpen by remember { mutableStateOf(false) }
-    var editingRowId by remember { mutableStateOf<String?>(null) }
-    var contextMenuTarget by remember { mutableStateOf<ContextMenuTarget?>(null) }
-    val pointerHidden by rememberLunarLinkPointerHidden()
-    val hiddenPointerIcon = remember { PointerIcon(android.view.PointerIcon.TYPE_NULL) }
-    val visiblePointerIcon = remember { PointerIcon.Default }
-    val activePointerIcon = if (pointerHidden) hiddenPointerIcon else visiblePointerIcon
+    val dockToDrawerKeyGuardMs = remember { longArrayOf(0L) }
+
+    val visibleRows = remember(config.rows) { config.rows.filter { it.visible } }
+    val visibleApps = remember(apps, config.hiddenApps) {
+        val hidden = config.hiddenApps.toSet()
+        if (hidden.isEmpty()) apps else apps.filterNot { it.packageName in hidden }
+    }
+    val favoriteRow = remember(config.rows) { config.dockRow() }
+    val pinnedDockRow = remember(visibleRows, favoriteRow) {
+        visibleRows.firstOrNull { it.id == favoriteRow?.id }
+    }
+    val favoritePackagesList = remember(pinnedDockRow, visibleApps) {
+        resolveDockPackages(pinnedDockRow, visibleApps)
+    }
+    val favoritePackages = remember(favoritePackagesList) { favoritePackagesList.toSet() }
+    val pinnedDockHasItems = pinnedDockRow != null && favoritePackagesList.isNotEmpty()
+    val tvAppsOrdered = remember(visibleApps, favoritePackages, config.tvAppOrder) {
+        val tvApps = visibleApps.filter { it.packageName !in favoritePackages }
+        if (config.tvAppOrder.isEmpty()) {
+            tvApps
+        } else {
+            val byPackage = tvApps.associateBy { it.packageName }
+            val ordered = ArrayList<AppEntry>(tvApps.size)
+            val seen = HashSet<String>()
+            for (pkg in config.tvAppOrder) {
+                val app = byPackage[pkg]
+                if (app != null && seen.add(pkg)) ordered.add(app)
+            }
+            for (app in tvApps) {
+                if (seen.add(app.packageName)) ordered.add(app)
+            }
+            ordered
+        }
+    }
+    val contentRows = remember(visibleRows, pinnedDockRow) {
+        if (pinnedDockRow == null) {
+            visibleRows
+        } else {
+            visibleRows.filter { it.id != pinnedDockRow.id }
+        }
+    }
+    val contentRowFocusRequesters = remember(config.rows, pinnedDockRow) {
+        contentRows.associate { it.id to FocusRequester() }
+    }
+
     SideEffect {
-        pointerGuard.setPointerHidden(pointerHidden)
-        if (pointerHidden) homePointer.update(null, false)
+        reorder.visibleAppsProvider = { visibleApps }
+        reorder.allAppsOpenProvider = { allAppsOpen }
+        reorder.expandProgressProvider = { expandProgress.value }
+        reorder.onOpenDrawer = { allAppsOpen = true }
+        reorder.updateDensity(density)
     }
 
     fun focusDockAt(col: Int) {
@@ -207,13 +222,32 @@ fun HomeScreen(
         drawerFocusTrigger++
     }
 
+    fun requestInitialFocus(preferredDockCol: Int = 0) {
+        if (pinnedDockHasItems) {
+            focusDockAt(preferredDockCol)
+        } else {
+            scope.launch { requestFocusWithRetry(firstRowFocusRequester) }
+        }
+    }
+
+    fun dismissContextMenu() {
+        if (contextMenuTarget == null) return
+        contextMenuTarget = null
+        scope.launch {
+            delay(40)
+            if (!customizeOpen && !allAppsOpen && contextMenuTarget == null) {
+                requestInitialFocus(lastDockCol)
+            }
+        }
+    }
+
     LaunchedEffect(customizeOpen) {
         if (customizeOpen) {
             settingsWereOpen = true
         } else if (settingsWereOpen) {
             settingsWereOpen = false
             delay(60)
-            focusDockAt(lastDockCol)
+            requestInitialFocus(lastDockCol)
         }
     }
 
@@ -221,55 +255,62 @@ fun HomeScreen(
         if (allAppsOpen) {
             allAppsWereOpen = true
             overlayComposed = true
-            if (activeReorderPkg == null) {
+            if (reorder.activeReorderPkg == null) {
                 focusDrawerAt(lastDockCol)
             }
             expandProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.90f,
-                    stiffness = 340f,
-                ),
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 340f),
             )
         } else {
             if (allAppsWereOpen) {
                 allAppsWereOpen = false
                 val targetCol = if (pendingReturnDockCol >= 0) pendingReturnDockCol else lastDockCol
                 pendingReturnDockCol = -1
-                focusDockAt(targetCol)
+                requestInitialFocus(targetCol)
             }
             if (overlayComposed || expandProgress.value > 0f) {
                 expandProgress.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = 0.92f,
-                        stiffness = 360f,
-                    ),
+                    animationSpec = spring(dampingRatio = 0.92f, stiffness = 360f),
                 )
             }
             overlayComposed = false
         }
     }
 
+    LaunchedEffect(allAppsOpen) {
+        if (!allAppsOpen && reorder.activeReorderPkg != null) {
+            reorder.finishReorder(commit = true)
+        }
+    }
+
     LaunchedEffect(config.rows.isNotEmpty(), apps.isNotEmpty()) {
         if (!initialFocusRequested && config.rows.any { it.visible } && apps.isNotEmpty()) {
             initialFocusRequested = true
-            delay(90)
-            focusDockAt(0)
+            requestInitialFocus()
         }
     }
 
     val activeBackdrop by produceState<BackdropSet?>(
-        initialValue = backdropCache.peek(wallpaperId)?.let { BackdropSet.from(it) },
+        initialValue = backdropCache.peek(wallpaperId),
         key1 = wallpaperId,
     ) {
-        value = BackdropSet.from(backdropCache.get(wallpaperId))
+        value = backdropCache.get(wallpaperId)
     }
-    val backdropState = remember(activeBackdrop, rootSizePx) {
+    val backdropState = remember(activeBackdrop, reorder) {
         BackdropState(
             backdrop = activeBackdrop,
-            rootSizePx = rootSizePx,
-            glassStyle = GlassStyle.LIQUID,
+            rootSizeProvider = { reorder.rootSizePx },
+        )
+    }
+    val vignetteBrush = remember {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.Transparent,
+                0.58f to Color.Transparent,
+                1f to Color.Black.copy(alpha = 0.52f),
+            ),
         )
     }
 
@@ -293,480 +334,19 @@ fun HomeScreen(
         label = "wallpaperDim",
     )
 
-    val visibleRows = remember(config.rows) { config.rows.filter { it.visible } }
-    val visibleApps = remember(apps, config.hiddenApps) {
-        val hidden = config.hiddenApps.toSet()
-        if (hidden.isEmpty()) apps else apps.filterNot { it.packageName in hidden }
-    }
-    visibleAppsRef[0] = visibleApps
-    dragAllAppsOpenRef[0] = allAppsOpen
-    val favoriteRow = remember(config.rows) {
-        config.rows.firstOrNull {
-            it.id == ConfigRepository.ROW_ID_FAVORITES && it.kind is RowKind.AppsRow
-        } ?: config.rows.firstOrNull { it.kind is RowKind.AppsRow }
-    }
-    val pinnedDockRow = remember(visibleRows, favoriteRow) {
-        visibleRows.firstOrNull { it.id == favoriteRow?.id }
-    }
-    val favoritePackagesList = remember(pinnedDockRow, visibleApps) {
-        val kind = pinnedDockRow?.kind as? RowKind.AppsRow ?: return@remember emptyList()
-        val visibleSet = visibleApps.mapTo(HashSet()) { it.packageName }
-        kind.appPackages.asSequence().filter { it in visibleSet }.take(6).toList()
-    }
-    val favoritePackages = remember(favoritePackagesList) { favoritePackagesList.toSet() }
-    val tvAppsOrdered = remember(visibleApps, favoritePackages, config.tvAppOrder) {
-        val tvApps = visibleApps.filter { it.packageName !in favoritePackages }
-        if (config.tvAppOrder.isEmpty()) {
-            tvApps
-        } else {
-            val byPackage = tvApps.associateBy { it.packageName }
-            val ordered = ArrayList<AppEntry>(tvApps.size)
-            val seen = HashSet<String>()
-            for (pkg in config.tvAppOrder) {
-                val app = byPackage[pkg]
-                if (app != null && seen.add(pkg)) ordered.add(app)
-            }
-            for (app in tvApps) {
-                if (seen.add(app.packageName)) ordered.add(app)
-            }
-            ordered
-        }
-    }
-
-    // Read the live config/repository state while dragging instead of closing over the
-    // last composed values. Multiple pointer events can arrive before recomposition, and
-    // stale lists were overwriting cross-container moves or re-inserting the dragged app.
-    fun currentDockSnapshot(): Pair<String, List<String>>? {
-        val current = configRepo.config.value
-        val row = current.rows.firstOrNull {
-            it.id == ConfigRepository.ROW_ID_FAVORITES && it.kind is RowKind.AppsRow
-        } ?: current.rows.firstOrNull { it.kind is RowKind.AppsRow } ?: return null
-        val kind = row.kind as? RowKind.AppsRow ?: return null
-        val visibleSet = visibleAppsRef[0].mapTo(HashSet()) { it.packageName }
-        val packages = kind.appPackages.asSequence()
-            .filter { it in visibleSet }
-            .distinct()
-            .take(6)
-            .toList()
-        return row.id to packages
-    }
-
-    fun currentDrawerSnapshot(): List<String> {
-        val current = configRepo.config.value
-        val favoriteSet = currentDockSnapshot()?.second?.toSet() ?: emptySet()
-        val tvApps = visibleAppsRef[0].filter { it.packageName !in favoriteSet }
-        if (current.tvAppOrder.isEmpty()) return tvApps.map { it.packageName }
-        val byPackage = tvApps.associateBy { it.packageName }
-        val ordered = ArrayList<String>(tvApps.size)
-        val seen = HashSet<String>()
-        for (pkg in current.tvAppOrder) {
-            if (byPackage.containsKey(pkg) && seen.add(pkg)) ordered.add(pkg)
-        }
-        for (app in tvApps) {
-            if (seen.add(app.packageName)) ordered.add(app.packageName)
-        }
-        return ordered
-    }
-
-    fun applyDockAndDrawer(dockId: String, dockList: List<String>, drawerList: List<String>) {
-        val nextDock = dockList.distinct()
-        val nextDrawer = drawerList.distinct()
-        configRepo.updateConfig { current ->
-            val rows = current.rows.map { row ->
-                if (row.id == dockId) {
-                    val kind = row.kind
-                    if (kind is RowKind.AppsRow && kind.appPackages != nextDock) {
-                        row.copy(kind = kind.copy(appPackages = nextDock))
-                    } else {
-                        row
-                    }
-                } else {
-                    row
-                }
-            }
-            val rowsChanged = rows != current.rows
-            val orderChanged = nextDrawer != current.tvAppOrder
-            if (!rowsChanged && !orderChanged) {
-                current
-            } else {
-                current.copy(
-                    rows = if (rowsChanged) rows else current.rows,
-                    tvAppOrder = if (orderChanged) nextDrawer else current.tvAppOrder,
-                )
-            }
-        }
-    }
-
-    fun enterReorder(pkg: String, openDrawer: Boolean = true) {
-        if (activeReorderPkg == null) {
-            originalDockPackages = currentDockSnapshot()?.second
-            originalDrawerOrder = currentDrawerSnapshot()
-        }
-        activeReorderPkg = pkg
-        if (openDrawer && !allAppsOpen) {
-            dragAllAppsOpenRef[0] = true
-            allAppsOpen = true
-        }
-    }
-
-    fun finishReorder(commit: Boolean) {
-        if (!commit) {
-            val dockId = currentDockSnapshot()?.first
-            if (dockId != null) {
-                originalDockPackages?.let { configRepo.setRowApps(dockId, it) }
-            }
-            originalDrawerOrder?.let { configRepo.setTvAppOrder(it) }
-        }
-        activeReorderPkg = null
-        activeDragPkg = null
-        dragActivePkgRef[0] = null
-        dragPointerDownRef[0] = false
-        dragPointerPos.value = null
-        dragGrabOffset = Offset.Zero
-        lastDragSwapMs[0] = 0L
-        dragGridGeomValid[0] = false
-        originalDockPackages = null
-        originalDrawerOrder = null
-    }
-
-    LaunchedEffect(allAppsOpen) {
-        if (!allAppsOpen && activeReorderPkg != null) {
-            finishReorder(commit = true)
-        }
-    }
-
-    fun startDrag(pkg: String, rootPos: Offset, grabOffset: Offset) {
-        enterReorder(pkg, openDrawer = false)
-        activeDragPkg = pkg
-        dragActivePkgRef[0] = pkg
-        dragPointerDownRef[0] = true
-        dragPointerPos.value = rootPos
-        dragGrabOffset = grabOffset
-        lastDragSwapMs[0] = 0L
-        dragGridGeomValid[0] = false
-    }
-
-    fun reorderWithinDock(fromIndex: Int, toIndex: Int) {
-        val (dockId, currentDock) = currentDockSnapshot() ?: return
-        val list = currentDock.toMutableList()
-        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return
-        val moved = list.removeAt(fromIndex)
-        list.add(toIndex, moved)
-        applyDockAndDrawer(dockId, list, currentDrawerSnapshot())
-    }
-
-    fun reorderWithinDrawer(fromIndex: Int, toIndex: Int) {
-        val list = currentDrawerSnapshot().toMutableList()
-        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return
-        val moved = list.removeAt(fromIndex)
-        list.add(toIndex, moved)
-        configRepo.setTvAppOrder(list)
-    }
-
-    fun moveAppToDock(pkg: String, targetCol: Int) {
-        val (dockId, currentDock) = currentDockSnapshot() ?: return
-        if (pkg in currentDock) return
-        val dockList = currentDock.toMutableList()
-        val drawerList = currentDrawerSnapshot().toMutableList()
-        drawerList.remove(pkg)
-        val insertCol = targetCol.coerceIn(0, dockList.size)
-        dockList.add(insertCol, pkg)
-        while (dockList.size > 6) {
-            val displaced = dockList.removeAt(6)
-            drawerList.remove(displaced)
-            drawerList.add(0, displaced)
-        }
-        applyDockAndDrawer(dockId, dockList, drawerList)
-    }
-
-    fun moveAppToDrawer(pkg: String, targetIndex: Int) {
-        val (dockId, currentDock) = currentDockSnapshot() ?: return
-        if (pkg !in currentDock) return
-        val dockList = currentDock.toMutableList()
-        val drawerList = currentDrawerSnapshot().toMutableList()
-        if (dockList.size <= 1 && drawerList.none { it != pkg }) {
-            return
-        }
-        val fromDockIndex = dockList.indexOf(pkg)
-        dockList.removeAt(fromDockIndex)
-        if (dockList.size < 6) {
-            val replacement = drawerList.firstOrNull { it != pkg }
-            if (replacement != null) {
-                drawerList.remove(replacement)
-                dockList.add(
-                    fromDockIndex.coerceIn(0, dockList.size),
-                    replacement,
-                )
-            }
-        }
-        if (pkg !in drawerList) {
-            val insertIdx = targetIndex.coerceIn(0, drawerList.size)
-            drawerList.add(insertIdx, pkg)
-        }
-        applyDockAndDrawer(dockId, dockList, drawerList)
-        if (!allAppsOpen) {
-            dragAllAppsOpenRef[0] = true
-            allAppsOpen = true
-        }
-    }
-
-    val dockBottomMarginDp = 26.dp
-    val topDockMarginDp = 14.dp
-    val bottomMarginPx = with(density) { dockBottomMarginDp.toPx() }
-    val topDockMarginPx = with(density) { topDockMarginDp.toPx() }
-    fun dockTranslationYPx(): Float {
-        val p = expandProgress.value
-        if (rootSizePx.height <= 0 || dockHeightPx <= 0) return 0f
-        val distance = (
-            rootSizePx.height - dockHeightPx -
-                bottomMarginPx - topDockMarginPx
-            ).coerceAtLeast(0f)
-        return -distance * p
-    }
-
-    val dockPullOutThresholdPx = with(density) { 28.dp.toPx() }
-    fun handleDragMove(rootPos: Offset) {
-        val pkg = dragActivePkgRef[0] ?: activeDragPkg ?: return
-        val dockSnapshot = currentDockSnapshot()
-        val dockPackages = dockSnapshot?.second.orEmpty()
-        val allOpen = dragAllAppsOpenRef[0]
-        // If dragging an app out of the bottom dock while the drawer is closed, open the drawer.
-        if (!allOpen && dockRestingBounds != Rect.Zero && pkg in dockPackages) {
-            if (rootPos.y < dockRestingBounds.top - dockPullOutThresholdPx) {
-                dragAllAppsOpenRef[0] = true
-                allAppsOpen = true
-                return
-            }
-        }
-        // Wait for the drawer/dock slide animation to settle before hit-testing slots.
-        if (allOpen && expandProgress.value < 0.85f) return
-
-        val nowMs = SystemClock.uptimeMillis()
-        if (nowMs - lastDragSwapMs[0] < 90L) return
-
-        // ---- Dock: fixed geometric hit-testing (independent of item animations) ----
-        val dockCount = dockPackages.size
-        val dockHeightLocal = if (dockHeightPx > 0) {
-            dockHeightPx.toFloat()
-        } else {
-            with(density) { 114.dp.toPx() }
-        }
-        val fallbackLeft = with(density) { 44.dp.toPx() }
-        val fallbackRight = rootSizePx.width.toFloat() - fallbackLeft
-        val fallbackTop = if (allOpen) {
-            topDockMarginPx
-        } else {
-            rootSizePx.height - bottomMarginPx - dockHeightLocal
-        }
-        val containerRect = dockContainerCoordsRef[0]
-            ?.takeIf { it.isAttached }
-            ?.boundsInRoot()
-        val tolerancePx = with(density) { 60.dp.toPx() }
-        val useContainerRect = containerRect != null &&
-            containerRect.width > 1f && containerRect.height > 1f &&
-            kotlin.math.abs(containerRect.top - fallbackTop) <= tolerancePx
-        val dockLeft = if (useContainerRect) containerRect!!.left else fallbackLeft
-        val dockRight = if (useContainerRect) containerRect!!.right else fallbackRight
-        val dockTop = if (useContainerRect) containerRect!!.top else fallbackTop
-        val dockBottom = if (useContainerRect) containerRect!!.bottom else fallbackTop + dockHeightLocal
-        val marginPx = with(density) { 16.dp.toPx() }
-        val inDockBounds = dockSnapshot != null && rootSizePx.width > 0 &&
-            rootPos.x in (dockLeft - marginPx)..(dockRight + marginPx) &&
-            rootPos.y in (dockTop - marginPx)..(dockBottom + marginPx)
-        if (inDockBounds) {
-            var bestIndex = 0
-            if (dockCount > 0) {
-                val dockWidth = (dockRight - dockLeft).coerceAtLeast(1f)
-                val padPx = with(density) { 20.dp.toPx() }
-                val gapPx = with(density) { 17.6.dp.toPx() }
-                val maxTilePx = with(density) { 124.dp.toPx() }
-                val available = (dockWidth - padPx * 2f).coerceAtLeast(1f)
-                val gaps = gapPx * (dockCount - 1)
-                val tileWidth = minOf(maxTilePx, ((available - gaps) / dockCount).coerceAtLeast(1f))
-                val content = dockCount * tileWidth + gaps
-                val start = dockLeft + (dockWidth - content) * 0.5f
-                var bestDist = Float.MAX_VALUE
-                for (i in 0 until dockCount) {
-                    val center = start + i * (tileWidth + gapPx) + tileWidth * 0.5f
-                    val dist = kotlin.math.abs(rootPos.x - center)
-                    if (dist < bestDist) {
-                        bestDist = dist
-                        bestIndex = i
-                    }
-                }
-            }
-            val fromDock = dockPackages.indexOf(pkg)
-            if (fromDock >= 0) {
-                if (fromDock != bestIndex) {
-                    reorderWithinDock(fromDock, bestIndex)
-                    lastDragSwapMs[0] = nowMs
-                }
-            } else {
-                moveAppToDock(pkg, bestIndex)
-                lastDragSwapMs[0] = nowMs
-            }
-            return
-        }
-
-        // ---- App drawer grid: fixed cell geometry captured once per drag ----
-        if (allOpen) {
-            val drawerOrder = currentDrawerSnapshot()
-            if (drawerOrder.isEmpty()) return
-            if (!dragGridGeomValid[0]) {
-                val gapX = with(density) { 17.6.dp.toPx() }
-                val gapY = with(density) { 18.dp.toPx() }
-                for (idx in drawerOrder.indices) {
-                    val coords = drawerSlotCoords[drawerOrder[idx]]
-                        ?.takeIf { it.isAttached } ?: continue
-                    val rect = coords.boundsInRoot()
-                    if (rect.width <= 0f || rect.height <= 0f) continue
-                    val col = idx % 6
-                    val row = idx / 6
-                    val stepX = rect.width + gapX
-                    val stepY = rect.height + gapY
-                    // Slot bounds include the overlay's slide-in translation while the
-                    // drawer is still settling; normalize it so the fixed grid snapshot
-                    // matches the resting cell positions.
-                    val slideOffsetPx = (1f - expandProgress.value) *
-                        with(density) { 110.dp.toPx() }
-                    dragGridGeom[0] = rect.left - col * stepX
-                    dragGridGeom[1] = rect.top - slideOffsetPx - row * stepY
-                    dragGridGeom[2] = rect.width
-                    dragGridGeom[3] = rect.height
-                    dragGridGeomValid[0] = true
-                    break
-                }
-            }
-            val slotMarginPx = with(density) { 10.dp.toPx() }
-            var containingIndex = -1
-            var containingDist = Float.MAX_VALUE
-            var nearestIndex = -1
-            var nearestDist = Float.MAX_VALUE
-            var inGridBounds = false
-            val geomValid = dragGridGeomValid[0] &&
-                dragGridGeom[2] > 0f && dragGridGeom[3] > 0f
-            if (geomValid) {
-                val tileW = dragGridGeom[2]
-                val tileH = dragGridGeom[3]
-                val gapX = with(density) { 17.6.dp.toPx() }
-                val gapY = with(density) { 18.dp.toPx() }
-                val stepX = tileW + gapX
-                val stepY = tileH + gapY
-                for (idx in drawerOrder.indices) {
-                    val cx = dragGridGeom[0] + (idx % 6) * stepX + tileW * 0.5f
-                    val cy = dragGridGeom[1] + (idx / 6) * stepY + tileH * 0.5f
-                    val dx = kotlin.math.abs(rootPos.x - cx)
-                    val dy = kotlin.math.abs(rootPos.y - cy)
-                    val dist = (rootPos - Offset(cx, cy)).getDistance()
-                    if (dist < nearestDist) {
-                        nearestDist = dist
-                        nearestIndex = idx
-                    }
-                    val inside = dx <= tileW * 0.5f + slotMarginPx &&
-                        dy <= tileH * 0.5f + slotMarginPx
-                    if (inside && dist < containingDist) {
-                        containingDist = dist
-                        containingIndex = idx
-                    }
-                }
-                val totalRows = ((drawerOrder.size + 5) / 6).coerceAtLeast(1)
-                val gridLeft = dragGridGeom[0] - slotMarginPx
-                val gridRight = dragGridGeom[0] + 6 * stepX - gapX + slotMarginPx
-                val gridTop = dragGridGeom[1] - slotMarginPx
-                val gridBottom = dragGridGeom[1] + totalRows * stepY - gapY + slotMarginPx
-                inGridBounds = rootPos.x in gridLeft..gridRight && rootPos.y in gridTop..gridBottom
-            } else {
-                val gridBounds = drawerGridCoordsRef[0]
-                    ?.takeIf { it.isAttached }
-                    ?.boundsInRoot()
-                for (idx in drawerOrder.indices) {
-                    val slotPkg = drawerOrder[idx]
-                    val coords = drawerSlotCoords[slotPkg]?.takeIf { it.isAttached } ?: continue
-                    val rect = coords.boundsInRoot()
-                    val center = rect.center
-                    val dist = (rootPos - center).getDistance()
-                    if (dist < nearestDist) {
-                        nearestDist = dist
-                        nearestIndex = idx
-                    }
-                    val inside = rootPos.x in (rect.left - slotMarginPx)..(rect.right + slotMarginPx) &&
-                        rootPos.y in (rect.top - slotMarginPx)..(rect.bottom + slotMarginPx)
-                    if (inside && dist < containingDist) {
-                        containingDist = dist
-                        containingIndex = idx
-                    }
-                }
-                inGridBounds = gridBounds != null &&
-                    rootPos.x in (gridBounds.left - slotMarginPx)..(gridBounds.right + slotMarginPx) &&
-                    rootPos.y in (gridBounds.top - slotMarginPx)..(gridBounds.bottom + slotMarginPx)
-            }
-            val drawerTarget = when {
-                containingIndex >= 0 -> containingIndex
-                inGridBounds -> nearestIndex
-                else -> -1
-            }
-            if (drawerTarget >= 0) {
-                val fromDrawer = drawerOrder.indexOf(pkg)
-                if (fromDrawer >= 0) {
-                    if (fromDrawer != drawerTarget) {
-                        reorderWithinDrawer(fromDrawer, drawerTarget)
-                        lastDragSwapMs[0] = nowMs
-                    }
-                } else if (pkg in dockPackages) {
-                    moveAppToDrawer(pkg, drawerTarget)
-                    lastDragSwapMs[0] = nowMs
-                }
-            }
-        }
-    }
-
-    val latestHandleDragMove = rememberUpdatedState(::handleDragMove)
-    val latestFinishReorder = rememberUpdatedState(::finishReorder)
-    val latestActiveDragPkg = rememberUpdatedState(activeDragPkg)
-    val latestAllAppsOpen = rememberUpdatedState(allAppsOpen)
     val latestCustomizeOpen = rememberUpdatedState(customizeOpen)
     val latestContextMenu = rememberUpdatedState(contextMenuTarget)
+    val latestAllAppsOpen = rememberUpdatedState(allAppsOpen)
 
     BackHandler(enabled = !customizeOpen) {
         when {
-            activeReorderPkg != null -> finishReorder(commit = false)
-            contextMenuTarget != null -> contextMenuTarget = null
+            reorder.activeReorderPkg != null -> reorder.finishReorder(commit = false)
+            contextMenuTarget != null -> dismissContextMenu()
             allAppsOpen -> allAppsOpen = false
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 -> {
                 scope.launch { listState.animateScrollToItem(0) }
             }
             else -> Unit
-        }
-    }
-    val contentRows = remember(visibleRows, pinnedDockRow) {
-        if (pinnedDockRow == null) {
-            visibleRows
-        } else {
-            visibleRows.filter { it.id != pinnedDockRow.id }
-        }
-    }
-    val contentRowFocusRequesters = remember(config.rows, pinnedDockRow) {
-        contentRows.associate { it.id to FocusRequester() }
-    }
-    val pinnedDockHasItems = remember(
-        pinnedDockRow?.id,
-        pinnedDockRow?.kind,
-        visibleApps,
-    ) {
-        val row = pinnedDockRow
-        val kind = row?.kind as? RowKind.AppsRow
-        if (row == null || kind == null) {
-            false
-        } else {
-            val byPackage = visibleApps.associateBy { it.packageName }
-            val ordered = LinkedHashSet<String>()
-            for (pkg in kind.appPackages) {
-                if (pkg in byPackage) ordered.add(pkg)
-            }
-            if (kind.includeAllApps) {
-                for (app in visibleApps) ordered.add(app.packageName)
-            }
-            ordered.isNotEmpty()
         }
     }
 
@@ -777,7 +357,7 @@ fun HomeScreen(
             customizeOpen = true
         }
     }
-    val onLaunchApp: (AppEntry) -> Unit = remember(appRepo) {
+    val onLaunchApp: (AppEntry) -> Unit = remember(appRepo, openCustomize) {
         { app ->
             if (app.isSettingsEntry) {
                 openCustomize()
@@ -815,17 +395,19 @@ fun HomeScreen(
         LocalFocusTravel provides focusTravel,
         LocalHomePointer provides homePointer,
     ) {
-        Box(
+        PointerVisibilityHost(
+            pointerGuard = pointerGuard,
+            homePointer = homePointer,
             modifier = Modifier
                 .fillMaxSize()
-                .pointerHoverIcon(activePointerIcon, overrideDescendants = true)
                 .background(LunarColors.SurfaceDeep)
-                .onGloballyPositioned { rootSizePx = it.size }
+                .onGloballyPositioned { coords -> reorder.rootSizePx = coords.size }
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown) {
                         if (event.key == Key.DirectionDown && dockToDrawerKeyGuardMs[0] != 0L) {
-                            val guardAge = SystemClock.uptimeMillis() - dockToDrawerKeyGuardMs[0]
-                            if (guardAge < 1500L) {
+                            val age = SystemClock.uptimeMillis() - dockToDrawerKeyGuardMs[0]
+                            val isRepeat = event.nativeKeyEvent.repeatCount > 0
+                            if (isRepeat || age < DOCK_TO_DRAWER_DEBOUNCE_MS) {
                                 pointerGuard.notifyKeyNavigation()
                                 homePointer.update(null, false)
                                 return@onPreviewKeyEvent true
@@ -848,14 +430,12 @@ fun HomeScreen(
                     }
                     false
                 }
-                .pointerInput(pointerGuard, homePointer) {
+                .pointerInput(pointerGuard, homePointer, reorder) {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             if (pointerGuard.isPointerHidden()) {
-                                if (latestActiveDragPkg.value != null) {
-                                    latestFinishReorder.value(true)
-                                }
+                                reorder.finishActiveDrag()
                                 when (event.type) {
                                     PointerEventType.Enter,
                                     PointerEventType.Move -> {
@@ -872,24 +452,16 @@ fun HomeScreen(
                                     PointerEventType.Enter,
                                     PointerEventType.Move -> {
                                         event.changes.firstOrNull()?.let { change ->
-                                            val dragging = dragActivePkgRef[0] != null ||
-                                                latestActiveDragPkg.value != null
-                                            if (dragging) {
+                                            if (reorder.isActiveDrag) {
                                                 homePointer.update(null, false)
-                                                dragPointerPos.value = change.position
                                                 val primaryDown = change.pressed ||
                                                     event.buttons.isPrimaryPressed ||
                                                     event.type == PointerEventType.Press
-                                                if (event.type == PointerEventType.Move && !primaryDown) {
-                                                    dragPointerDownRef[0] = false
-                                                    dragActivePkgRef[0] = null
-                                                    latestFinishReorder.value(true)
-                                                } else {
-                                                    if (primaryDown) dragPointerDownRef[0] = true
-                                                    if (primaryDown || dragPointerDownRef[0]) {
-                                                        latestHandleDragMove.value(change.position)
-                                                    }
-                                                }
+                                                reorder.updateDragPointer(
+                                                    rootPos = change.position,
+                                                    primaryDown = primaryDown,
+                                                    isMove = event.type == PointerEventType.Move,
+                                                )
                                                 event.changes.forEach { it.consume() }
                                             } else {
                                                 homePointer.update(change.position, true)
@@ -898,35 +470,27 @@ fun HomeScreen(
                                         }
                                     }
                                     PointerEventType.Release -> {
-                                        if (dragActivePkgRef[0] != null ||
-                                            latestActiveDragPkg.value != null
-                                        ) {
-                                            dragActivePkgRef[0] = null
-                                            dragPointerDownRef[0] = false
-                                            latestFinishReorder.value(true)
+                                        if (reorder.finishActiveDrag()) {
                                             event.changes.forEach { it.consume() }
                                         }
                                     }
                                     PointerEventType.Exit -> {
-                                        if (dragActivePkgRef[0] == null &&
-                                            latestActiveDragPkg.value == null
-                                        ) {
-                                            homePointer.update(null, false)
-                                        }
+                                        reorder.finishActiveDrag()
+                                        homePointer.update(null, false)
                                     }
                                 }
                             }
                         }
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(pointerGuard, reorder) {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Main)
                             if (event.type == PointerEventType.Scroll &&
                                 !latestCustomizeOpen.value &&
                                 latestContextMenu.value == null &&
-                                latestActiveDragPkg.value == null &&
+                                !reorder.isActiveDrag &&
                                 !event.changes.all { it.isConsumed }
                             ) {
                                 var deltaY = 0f
@@ -935,9 +499,11 @@ fun HomeScreen(
                                 }
                                 if (deltaY > 0.01f && !latestAllAppsOpen.value) {
                                     event.changes.forEach { it.consume() }
+                                    event.changes.firstOrNull()?.let { pointerGuard.notifyScroll(it.position) }
                                     allAppsOpen = true
                                 } else if (deltaY < -0.01f && latestAllAppsOpen.value) {
                                     event.changes.forEach { it.consume() }
+                                    event.changes.firstOrNull()?.let { pointerGuard.notifyScroll(it.position) }
                                     pendingReturnDockCol = lastDockCol
                                     allAppsOpen = false
                                 }
@@ -946,21 +512,15 @@ fun HomeScreen(
                     }
                 },
         ) {
-            // Full-bleed wallpaper with smooth crossfade
+            // Full-bleed wallpaper with smooth crossfade between fetched backdrop sets.
             Crossfade(
-                targetState = wallpaperId,
+                targetState = activeBackdrop,
                 animationSpec = tween(durationMillis = 650, easing = EaseVeil),
                 label = "wallpaperCrossfade",
-            ) { id ->
-                val backdrop by produceState<BackdropSet?>(
-                    initialValue = backdropCache.peek(id)?.let { BackdropSet.from(it) },
-                    key1 = id,
-                ) {
-                    value = BackdropSet.from(backdropCache.get(id))
-                }
+            ) { backdrop ->
                 if (backdrop != null) {
                     Image(
-                        bitmap = backdrop!!.wallpaper,
+                        bitmap = backdrop.wallpaper,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -974,55 +534,40 @@ fun HomeScreen(
                 }
             }
 
-            // Wallpaper dim
+            // Wallpaper dim: alpha is read only in the draw phase.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = dimAlpha)),
+                    .drawBehind {
+                        val a = dimAlpha
+                        if (a > 0.001f) drawRect(Color.Black, alpha = a)
+                    },
             )
 
             // Subtle bottom vignette
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to Color.Transparent,
-                                0.58f to Color.Transparent,
-                                1f to Color.Black.copy(alpha = 0.52f),
-                            ),
-                        ),
-                    ),
+                    .background(vignetteBrush),
             )
 
-            // Scroll / overlay veil
-            if (veilAlpha > 0.002f) {
-                activeBackdrop?.let { backdrop ->
-                    Image(
-                        bitmap = backdrop.veil,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = veilAlpha },
-                    )
-                }
+            // Scroll / overlay veil: always composed with the active backdrop, alpha read in draw layer.
+            activeBackdrop?.let { backdrop ->
+                Image(
+                    bitmap = backdrop.veil,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = veilAlpha },
+                )
             }
 
+            val dockHeightDp = DockGeometry.dockEstimatedHeight(appearance.alwaysShowLabels)
             val topInsetDp = if (pinnedDockRow != null) 122.dp else 134.dp
-            val dockHeightDp = if (dockHeightPx > 0) {
-                with(density) { dockHeightPx.toDp() }
-            } else {
-                118.dp
-            }
-            val overlayTopInset = topDockMarginDp + dockHeightDp + 2.dp
+            val overlayTopInset = DockGeometry.TOP_DOCK_MARGIN + dockHeightDp + 2.dp
             val dockReserveDp = if (pinnedDockRow != null) {
-                if (dockHeightPx > 0) {
-                    (dockHeightPx / density.density).dp + dockBottomMarginDp + 18.dp
-                } else {
-                    166.dp
-                }
+                dockHeightDp + DockGeometry.DOCK_BOTTOM_MARGIN + DockGeometry.DOCK_OVERLAY_GAP
             } else {
                 40.dp
             }
@@ -1049,12 +594,7 @@ fun HomeScreen(
                 ) {
                     if (visibleRows.isEmpty()) {
                         item(key = "empty_home_state") {
-                            EmptyHomeCard(
-                                onOpenCustomize = {
-                                    editingRowId = null
-                                    customizeOpen = true
-                                },
-                            )
+                            EmptyHomeCard(onOpenSettings = openCustomize)
                         }
                     } else {
                         itemsIndexed(contentRows, key = { _, row -> row.id }) { rowIndex, row ->
@@ -1072,31 +612,23 @@ fun HomeScreen(
                                     false
                                 },
                             ) {
-                                HomeRow(
+                                SuggestionsRow(
                                     row = row,
-                                    apps = visibleApps,
                                     channels = channels,
                                     previewPrograms = previewPrograms,
                                     watchNextPrograms = watchNextPrograms,
                                     hasTvPermission = hasTvPermission,
                                     tvLoading = tvLoading,
-                                    appearance = appearance,
                                     tvRepo = tvRepo,
-                                    onLaunchApp = onLaunchApp,
                                     onPlayProgram = onPlayProgram,
                                     onOpenProvider = onOpenProvider,
                                     onContextMenu = onContextMenu,
                                     onRequestTvPermission = onRequestTvPermissionStable,
                                     onCustomizeRow = onCustomizeRow,
-                                    onReorderApps = { packages ->
-                                        configRepo.setRowApps(row.id, packages)
-                                    },
                                     firstItemFocusRequester = when {
-                                        pinnedDockRow == null && rowIndex == 0 -> firstRowFocusRequester
-                                        pinnedDockRow != null -> contentRowFocusRequesters[row.id]
-                                        else -> null
+                                        rowIndex == 0 && !pinnedDockHasItems -> firstRowFocusRequester
+                                        else -> contentRowFocusRequesters[row.id]
                                     },
-                                    downFocusRequester = null,
                                 )
                             }
                         }
@@ -1116,38 +648,44 @@ fun HomeScreen(
                             .padding(start = 54.dp, top = 24.dp),
                     )
                 }
-
             }
 
             // TV apps grid overlay
             if (allAppsOpen || overlayComposed) {
                 AllAppsOverlay(
                     apps = tvAppsOrdered,
-                    reorderActive = activeReorderPkg != null,
-                    heldPackage = activeReorderPkg,
-                    isDragging = activeDragPkg != null,
-                    slotCoords = drawerSlotCoords,
-                    onGridPositioned = { drawerGridCoordsRef[0] = it },
+                    reorderActive = reorder.activeReorderPkg != null,
+                    heldPackage = reorder.activeReorderPkg,
+                    isDragging = reorder.activeDragPkg != null,
+                    slotCoords = reorder.drawerSlotCoords,
+                    onGridPositioned = { reorder.drawerGridCoords[0] = it },
                     focusRequestTrigger = drawerFocusTrigger,
                     focusRequestIndex = drawerFocusIndex,
                     onLaunchApp = onLaunchApp,
-                    onEnterReorder = { pkg -> enterReorder(pkg) },
-                    onCommitReorder = { finishReorder(commit = true) },
-                    onMoveHeldInDrawer = { from, to -> reorderWithinDrawer(from, to) },
-                    onMoveHeldToDock = { pkg, col -> moveAppToDock(pkg, col) },
+                    onEnterReorder = { pkg -> reorder.enterReorder(pkg) },
+                    onCommitReorder = { reorder.finishReorder(commit = true) },
+                    onMoveHeldInDrawer = { from, to -> reorder.reorderWithinDrawer(from, to) },
+                    onMoveHeldToDock = { pkg, col -> reorder.moveAppToDock(pkg, col) },
                     onDragStart = { pkg, rootPos, grabOffset ->
-                        startDrag(pkg, rootPos, grabOffset)
+                        reorder.startDrag(pkg, rootPos, grabOffset)
                     },
-                    // The root pointerInput owns drag movement/release so the gesture
-                    // survives this tile being disposed when it crosses containers.
-                    onDragMove = { _, _ -> },
-                    onDragEnd = { },
                     onDismissToDock = { col ->
                         if (col >= 0) pendingReturnDockCol = col
                         allAppsOpen = false
                     },
                     topInset = overlayTopInset,
                     transitionProgress = { expandProgress.value },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusProperties {
+                            if (!allAppsOpen && overlayComposed) {
+                                canFocus = false
+                                left = FocusRequester.Cancel
+                                right = FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
+                        },
                 )
             }
 
@@ -1158,10 +696,12 @@ fun HomeScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(bottom = dockBottomMarginDp)
-                        .onGloballyPositioned { dockRestingBounds = it.boundsInRoot() }
+                        .padding(bottom = DockGeometry.DOCK_BOTTOM_MARGIN)
+                        .onGloballyPositioned { reorder.dockRestingBounds = it.boundsInRoot() }
                         .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && activeReorderPkg == null) {
+                            if (event.type == KeyEventType.KeyDown &&
+                                reorder.activeReorderPkg == null
+                            ) {
                                 when (event.key) {
                                     Key.DirectionDown -> {
                                         if (allAppsOpen) {
@@ -1208,77 +748,62 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .graphicsLayer {
-                                translationY = dockTranslationYPx()
+                                translationY = reorder.dockTranslationYPx()
                             }
-                            .onGloballyPositioned { dockHeightPx = it.size.height },
+                            .onGloballyPositioned { reorder.dockHeightPx = it.size.height },
                     ) {
-                        HomeRow(
+                        FavoritesDockRow(
                             row = pinnedDockRow,
                             apps = visibleApps,
-                            channels = channels,
-                            previewPrograms = previewPrograms,
-                            watchNextPrograms = watchNextPrograms,
-                            hasTvPermission = hasTvPermission,
-                            tvLoading = tvLoading,
                             appearance = appearance,
-                            tvRepo = tvRepo,
+                            reorder = DockReorderCallbacks(
+                                active = reorder.activeReorderPkg != null,
+                                heldPackage = reorder.activeReorderPkg,
+                                isDragging = reorder.activeDragPkg != null,
+                                onEnterReorder = { pkg -> reorder.enterReorder(pkg) },
+                                onCommit = { reorder.finishReorder(commit = true) },
+                                onMoveHeld = { from, to -> reorder.reorderWithinDock(from, to) },
+                                onMoveHeldToDrawer = { pkg, col ->
+                                    reorder.moveAppToDrawer(pkg, col)
+                                    // Keep the same Down key hold/repeat from immediately
+                                    // re-moving the now-focused drawer tile further down.
+                                    dockToDrawerKeyGuardMs[0] = SystemClock.uptimeMillis()
+                                },
+                                onReorderUp = {
+                                    val held = reorder.activeReorderPkg
+                                    if (held != null && held in favoritePackages) {
+                                        reorder.finishReorder(commit = true)
+                                        pendingReturnDockCol = lastDockCol
+                                        allAppsOpen = false
+                                    }
+                                },
+                                onDragStart = { pkg, rootPos, grabOffset ->
+                                    reorder.startDrag(pkg, rootPos, grabOffset)
+                                },
+                            ),
                             onLaunchApp = onLaunchApp,
-                            onPlayProgram = onPlayProgram,
-                            onOpenProvider = onOpenProvider,
-                            onContextMenu = onContextMenu,
-                            onRequestTvPermission = onRequestTvPermissionStable,
                             onCustomizeRow = onCustomizeRow,
-                            onReorderApps = { packages ->
-                                configRepo.setRowApps(pinnedDockRow.id, packages)
-                            },
-                            upFocusRequester = null,
-                            dockReorderActive = activeReorderPkg != null,
-                            dockHeldPackage = activeReorderPkg,
-                            dockIsDragging = activeDragPkg != null,
-                            dockSlotCoords = dockSlotCoords,
-                            onDockContainerPositioned = { dockContainerCoordsRef[0] = it },
+                            dockSlotCoords = reorder.dockSlotCoords,
+                            onDockContainerPositioned = { reorder.dockContainerCoords[0] = it },
                             dockFocusTrigger = dockFocusTrigger,
                             dockFocusCol = dockFocusCol,
-                            dockBackdropRectProvider = {
-                                dockRestingBounds.translate(0f, dockTranslationYPx())
-                            },
-                            onEnterDockReorder = { pkg -> enterReorder(pkg) },
-                            onCommitDockReorder = { finishReorder(commit = true) },
-                            onMoveDockHeld = { from, to -> reorderWithinDock(from, to) },
-                            onMoveDockHeldToDrawer = { pkg, col ->
-                                moveAppToDrawer(pkg, col)
-                                // Keep the same Down key hold/repeat from immediately
-                                // re-moving the now-focused drawer tile further down.
-                                dockToDrawerKeyGuardMs[0] = SystemClock.uptimeMillis()
-                            },
-                            onDockReorderUp = {
-                                if (activeReorderPkg != null && activeReorderPkg in favoritePackages) {
-                                    finishReorder(commit = true)
-                                    pendingReturnDockCol = lastDockCol
-                                    allAppsOpen = false
-                                }
-                            },
-                            onDockDragStart = { pkg, rootPos, grabOffset ->
-                                startDrag(pkg, rootPos, grabOffset)
-                            },
-                            onDockDragMove = { _ -> },
-                            onDockDragEnd = { },
+                            dockBackdropRectProvider = { reorder.dockBackdropRect() },
                             onDockColumnFocused = { col -> lastDockCol = col },
                         )
                     }
                 }
             }
 
-            // Floating drag ghost following the cursor (zero recomposition: reads dragPointerPos in graphicsLayer)
-            activeDragPkg?.let { dragPkg ->
+            // Floating drag ghost following the cursor (reads drag position in graphicsLayer).
+            reorder.activeDragPkg?.let { dragPkg ->
                 val dragApp = remember(dragPkg, visibleApps) {
                     visibleApps.firstOrNull { it.packageName == dragPkg }
                 }
                 if (dragApp != null) {
                     DragGhostTile(
                         app = dragApp,
-                        pointerPosProvider = { dragPointerPos.value },
-                        grabOffset = dragGrabOffset,
+                        pointerPosProvider = { reorder.dragPointerPos },
+                        grabOffset = reorder.dragGrabOffset,
                     )
                 }
             }
@@ -1312,7 +837,7 @@ fun HomeScreen(
                             if (!opened) {
                                 Toast.makeText(
                                     context,
-                                    "Open Settings > Device Preferences > Accessibility and enable Lunar Launcher redirection.",
+                                    "Open Settings > Device Preferences > Accessibility and enable Lunar Launcher.",
                                     Toast.LENGTH_LONG,
                                 ).show()
                                 runCatching {
@@ -1326,6 +851,7 @@ fun HomeScreen(
                         onUninstallApp = { app -> appRepo.uninstallApp(app.packageName) },
                         onResetToDefaults = {
                             configRepo.resetToDefaults(apps)
+                            customizeOpen = false
                             editingRowId = null
                         },
                         onDismiss = {
@@ -1341,7 +867,7 @@ fun HomeScreen(
             contextMenuTarget?.let { target ->
                 ContextMenuOverlay(
                     target = target,
-                    onDismiss = { contextMenuTarget = null },
+                    onDismiss = { dismissContextMenu() },
                     onLaunchApp = onLaunchApp,
                     onMoveApp = { rowId, packageName, delta ->
                         val row = config.rows.firstOrNull { it.id == rowId }
@@ -1359,19 +885,37 @@ fun HomeScreen(
                     },
                     onAppInfo = { app -> appRepo.openAppInfo(app.packageName) },
                     onUninstall = { app -> appRepo.uninstallApp(app.packageName) },
-                    onPlayProgram = { program ->
-                        tvRepo.launchProgram(context, program) { pkg ->
-                            appRepo.launchApp(pkg)
-                        }
-                    },
+                    onPlayProgram = onPlayProgram,
                     onOpenProvider = { program -> appRepo.launchApp(program.packageName) },
-                    onEditRow = { rowId ->
-                        editingRowId = rowId
-                        customizeOpen = true
-                    },
+                    onEditRow = onCustomizeRow,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PointerVisibilityHost(
+    pointerGuard: PointerGuard,
+    homePointer: HomePointerHolder,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val pointerHiddenState = rememberLunarLinkPointerHidden()
+    val pointerHidden = pointerHiddenState.value
+    val hiddenPointerIcon = remember { PointerIcon(android.view.PointerIcon.TYPE_NULL) }
+    SideEffect {
+        pointerGuard.setPointerHidden(pointerHidden)
+        if (pointerHidden) homePointer.update(null, false)
+    }
+    CompositionLocalProvider(LocalPointerHiddenState provides pointerHiddenState) {
+        Box(
+            modifier = modifier.pointerHoverIcon(
+                if (pointerHidden) hiddenPointerIcon else PointerIcon.Default,
+                overrideDescendants = true,
+            ),
+            content = content,
+        )
     }
 }
 
@@ -1460,7 +1004,7 @@ private fun ClockAndDate(
 }
 
 @Composable
-private fun EmptyHomeCard(onOpenCustomize: () -> Unit) {
+private fun EmptyHomeCard(onOpenSettings: () -> Unit) {
     LiquidGlassSurface(
         modifier = Modifier
             .fillMaxWidth()
@@ -1485,7 +1029,7 @@ private fun EmptyHomeCard(onOpenCustomize: () -> Unit) {
                     ),
                 )
                 Text(
-                    text = "Add apps, Watch Next or mixed suggestion rows in Customize.",
+                    text = "Add apps, Watch Next or mixed suggestion rows in Settings.",
                     color = LunarColors.InkSecondary,
                     style = TextStyle(
                         fontFamily = LunarFontFamily,
@@ -1497,27 +1041,16 @@ private fun EmptyHomeCard(onOpenCustomize: () -> Unit) {
                 )
             }
             GlassPillButton(
-                onClick = onOpenCustomize,
-                shape = RoundedCornerShape(18.dp),
-                height = 36.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                hoverScale = 1.05f,
-            ) {
-                Text(
-                    text = "Open Customize",
-                    color = LunarColors.InkPrimary,
-                    style = TextStyle(
-                        fontFamily = LunarFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                    ),
-                )
-            }
+                onClick = onOpenSettings,
+                modifier = Modifier.width(160.dp),
+                label = "Open Settings",
+                contentDescription = "Open Settings",
+                size = 36.dp,
+                fillWidth = true,
+            )
         }
     }
 }
-
-private const val FRAMEWORK_SETTINGS_STUB_PACKAGE = "com.google.android.tv.frameworkpackagestubs"
 
 @Composable
 private fun DragGhostTile(
@@ -1525,8 +1058,8 @@ private fun DragGhostTile(
     pointerPosProvider: () -> Offset?,
     grabOffset: Offset,
 ) {
-    val tileWidth = 124.dp
-    val tileHeight = (124f / (5f / 3f)).dp
+    val tileWidth = DockGeometry.TILE_WIDTH
+    val tileHeight = DockGeometry.TILE_HEIGHT
     val shape = remember { RoundedCornerShape(17.dp) }
     val backgroundBrush = remember(app.accentColor) {
         Brush.linearGradient(

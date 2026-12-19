@@ -3,21 +3,19 @@ package dev.lunar.launcher.ui.components
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,13 +23,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
@@ -40,6 +36,7 @@ import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -48,13 +45,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -68,51 +64,54 @@ import dev.lunar.launcher.ui.theme.LunarFontFamily
 import kotlin.math.roundToInt
 
 /**
- * Reusable glass pill / circular button with hover-lift, focus highlight, optional hover label,
- * and full mouse + D-pad interaction.
+ * Reusable glass circular/pill button with hover lift, press squash, pointer-tracked
+ * inner spotlight/rim, and mouse + D-pad interaction.
  */
 @Composable
 fun GlassPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    shape: Shape = CircleShape,
-    size: Dp? = null,
-    height: Dp = 36.dp,
-    fillWidth: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(0.dp),
-    contentAlignment: Alignment = Alignment.Center,
-    hoverLabel: String? = null,
-    selected: Boolean = false,
+    icon: ImageVector? = null,
+    label: String? = null,
+    contentDescription: String? = null,
     enabled: Boolean = true,
-    hoverScale: Float = 1.07f,
     focusRequester: FocusRequester? = null,
-    onFocused: () -> Unit = {},
-    content: @Composable BoxScope.() -> Unit,
+    size: Dp = 44.dp,
+    fillWidth: Boolean = false,
 ) {
     val pointerGuard = LocalPointerGuard.current
     val density = LocalDensity.current
     val densityScale = density.density
-    val layoutDirection = LocalLayoutDirection.current
-    val padLeftPx = with(density) { contentPadding.calculateLeftPadding(layoutDirection).toPx() }
-    val padTopPx = with(density) { contentPadding.calculateTopPadding().toPx() }
+    val focusManager = LocalFocusManager.current
     val internalRequester = remember { FocusRequester() }
     val requester = focusRequester ?: internalRequester
 
     val latestOnClick = rememberUpdatedState(onClick)
-    val latestOnFocused = rememberUpdatedState(onFocused)
+    val latestRequester = rememberUpdatedState(requester)
 
     var isFocused by remember { mutableStateOf(false) }
     var isHovered by remember { mutableStateOf(false) }
     var isPressed by remember { mutableStateOf(false) }
     val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val pointerState = remember { mutableStateOf(PointerGlowState()) }
+    val pointerState = remember { PointerGlowHolder() }
+    val pointerAcquiredFocus = remember { BooleanArray(1) }
+
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            isPressed = false
+            isFocused = false
+            isHovered = false
+            pointerState.clear()
+            pointerAcquiredFocus[0] = false
+        }
+    }
 
     val active = enabled && (isFocused || isHovered)
     val scale by animateFloatAsState(
         targetValue = when {
             !enabled -> 1f
             isPressed -> 0.93f
-            active -> hoverScale
+            active -> 1.07f
             else -> 1f
         },
         animationSpec = spring(dampingRatio = 0.68f, stiffness = 400f),
@@ -123,11 +122,13 @@ fun GlassPillButton(
         animationSpec = spring(dampingRatio = 0.68f, stiffness = 400f),
         label = "pillLift",
     )
-    val labelAlpha by animateFloatAsState(
-        targetValue = if (active && hoverLabel != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 140),
-        label = "pillLabelAlpha",
-    )
+
+    val shape: Shape = CircleShape
+    val surfaceSizeModifier = if (fillWidth) {
+        Modifier.height(size).fillMaxWidth()
+    } else {
+        Modifier.size(size)
+    }
 
     Box(
         modifier = modifier,
@@ -135,10 +136,7 @@ fun GlassPillButton(
     ) {
         LiquidGlassSurface(
             modifier = Modifier
-                .then(
-                    if (size != null) Modifier.size(size) else Modifier.height(height),
-                )
-                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .then(surfaceSizeModifier)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -180,15 +178,15 @@ fun GlassPillButton(
                     }
                     val androidPath = path.asAndroidPath()
                     onDrawWithContent {
+                        pointerState.version.intValue
                         drawContent()
                         if (enabled && active) {
-                            val ps = pointerState.value
                             val w = this.size.width
                             val h = this.size.height
                             if (w > 0f && h > 0f) {
-                                val hasPointer = ps.isHovered
-                                val cx = (if (hasPointer) ps.localPos.x else w * 0.32f).coerceIn(0f, w)
-                                val cy = (if (hasPointer) ps.localPos.y else h * 0.20f).coerceIn(0f, h)
+                                val hasPointer = pointerState.active
+                                val cx = (if (hasPointer) pointerState.posX else w * 0.32f).coerceIn(0f, w)
+                                val cy = (if (hasPointer) pointerState.posY else h * 0.20f).coerceIn(0f, h)
                                 val strength = (if (hasPointer) 0.84f else 0.48f).coerceIn(0f, 1f)
                                 rimMatrix.setTranslate(cx, cy)
                                 rimShader.setLocalMatrix(rimMatrix)
@@ -205,12 +203,13 @@ fun GlassPillButton(
                 .onFocusChanged { state ->
                     val focusedNow = state.isFocused
                     if (!focusedNow) {
+                        pointerAcquiredFocus[0] = false
                         if (isHovered) isHovered = false
-                        if (pointerState.value.isHovered) pointerState.value = PointerGlowState()
+                        if (isPressed) isPressed = false
+                        if (pointerState.active) pointerState.clear()
                     }
                     if (focusedNow != isFocused) {
                         isFocused = focusedNow
-                        if (focusedNow && enabled) latestOnFocused.value()
                     }
                 }
                 .onKeyEvent { event ->
@@ -237,28 +236,18 @@ fun GlassPillButton(
                 }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
-                    val nodeWidth = this.size.width.toFloat().coerceAtLeast(1f)
-                    val nodeHeight = this.size.height.toFloat().coerceAtLeast(1f)
-                    fun updatePointer(local: Offset) {
-                        val nx = ((local.x / nodeWidth) * 2f - 1f).coerceIn(-1f, 1f)
-                        val ny = ((local.y / nodeHeight) * 2f - 1f).coerceIn(-1f, 1f)
-                        pointerState.value = PointerGlowState(
-                            localPos = local,
-                            nx = nx,
-                            ny = ny,
-                            isHovered = true,
-                        )
-                    }
-                    fun enterHover(local: Offset) {
-                        isHovered = true
-                        updatePointer(local)
-                        if (isFocused) {
-                            latestOnFocused.value()
-                        } else {
-                            runCatching { requester.requestFocus() }
-                        }
-                    }
                     awaitPointerEventScope {
+                        fun updatePointer(local: Offset) {
+                            pointerState.moveTo(local.x, local.y)
+                        }
+                        fun enterHover(local: Offset) {
+                            isHovered = true
+                            updatePointer(local)
+                            if (!isFocused) {
+                                pointerAcquiredFocus[0] = true
+                                runCatching { latestRequester.value.requestFocus() }
+                            }
+                        }
                         var downPos: Offset? = null
                         while (true) {
                             val event = awaitPointerEvent()
@@ -272,9 +261,13 @@ fun GlassPillButton(
                             }
                             if (pointerGuard.isPointerHidden()) {
                                 if (isHovered) isHovered = false
-                                if (pointerState.value.isHovered) pointerState.value = PointerGlowState()
+                                if (pointerState.active) pointerState.clear()
                                 downPos = null
                                 isPressed = false
+                                if (pointerAcquiredFocus[0]) {
+                                    pointerAcquiredFocus[0] = false
+                                    focusManager.clearFocus(force = false)
+                                }
                                 continue
                             }
                             when (event.type) {
@@ -302,16 +295,23 @@ fun GlassPillButton(
 
                                 PointerEventType.Exit -> {
                                     isHovered = false
-                                    pointerState.value = PointerGlowState()
+                                    pointerState.clear()
                                     downPos = null
                                     isPressed = false
+                                    if (pointerAcquiredFocus[0]) {
+                                        pointerAcquiredFocus[0] = false
+                                        focusManager.clearFocus(force = false)
+                                    }
                                 }
 
                                 PointerEventType.Press -> {
                                     if (change.pressed) {
                                         isPressed = true
                                         downPos = localPos
-                                        runCatching { requester.requestFocus() }
+                                        if (!isFocused) {
+                                            pointerAcquiredFocus[0] = true
+                                            runCatching { latestRequester.value.requestFocus() }
+                                        }
                                     }
                                 }
 
@@ -330,10 +330,7 @@ fun GlassPillButton(
                 .focusable(enabled = enabled),
             shape = shape,
             isDock = false,
-            rimStrength = if (selected || active) 1.75f else 1f,
-            tintOverride = if (selected) LunarColors.AccentCyan.copy(alpha = 0.14f) else null,
-            contentPadding = contentPadding,
-            contentAlignment = contentAlignment,
+            rimStrength = if (active) 1.75f else 1f,
         ) {
             if (enabled && active) {
                 // Cursor-following cool spotlight inside the clipped capsule, behind content.
@@ -343,13 +340,13 @@ fun GlassPillButton(
                         .drawWithCache {
                             val coolSpotlight = GlassImages.coolSpotlight()
                             onDrawWithContent {
-                                val ps = pointerState.value
+                                pointerState.version.intValue
                                 val w = this.size.width
                                 val h = this.size.height
                                 if (w > 0f && h > 0f) {
-                                    val hasPointer = ps.isHovered
-                                    val cx = if (hasPointer) ps.localPos.x - padLeftPx else w * 0.32f
-                                    val cy = if (hasPointer) ps.localPos.y - padTopPx else h * 0.20f
+                                    val hasPointer = pointerState.active
+                                    val cx = if (hasPointer) pointerState.posX else w * 0.32f
+                                    val cy = if (hasPointer) pointerState.posY else h * 0.20f
                                     val strength = (if (hasPointer) 0.84f else 0.48f).coerceIn(0f, 1f)
                                     val radius = maxOf(w * 0.56f, h * 1.55f).coerceAtLeast(1f)
                                     val diameter = (radius * 2f).roundToInt().coerceAtLeast(1)
@@ -370,50 +367,40 @@ fun GlassPillButton(
                         },
                 )
             }
-            content()
-        }
-
-        if (hoverLabel != null) {
-            val gapPx = with(density) { 6.dp.roundToPx() }
-            val maxLabelWidthPx = with(density) { 220.dp.roundToPx() }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .layout { measurable, _ ->
-                        val placeable = measurable.measure(
-                            Constraints(maxWidth = maxLabelWidthPx),
-                        )
-                        layout(0, 0) {
-                            placeable.place(
-                                x = -placeable.width / 2,
-                                y = gapPx,
-                            )
-                        }
-                    }
-                    .graphicsLayer {
-                        alpha = labelAlpha
-                        translationY = (1f - labelAlpha) * 4f
-                    }
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(0xD90A0F1E))
-                    .border(
-                        width = 0.7.dp,
-                        color = Color.White.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(9.dp),
-                    )
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = hoverLabel,
-                    color = LunarColors.InkPrimary,
-                    style = TextStyle(
-                        fontFamily = LunarFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 10.5.sp,
-                        lineHeight = 13.sp,
+            if (icon != null || label != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(
+                        if (icon != null && label != null) 6.dp else 0.dp,
+                        Alignment.CenterHorizontally,
                     ),
-                    maxLines = 1,
-                )
+                    modifier = Modifier.padding(horizontal = if (label != null) 10.dp else 0.dp),
+                ) {
+                    if (icon != null) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = contentDescription ?: label,
+                            tint = LunarColors.InkPrimary,
+                            modifier = Modifier.size(
+                                if (label != null) 16.dp else (size * 0.46f).coerceAtLeast(10.dp),
+                            ),
+                        )
+                    }
+                    if (label != null) {
+                        Text(
+                            text = label,
+                            color = LunarColors.InkPrimary,
+                            style = TextStyle(
+                                fontFamily = LunarFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp,
+                                lineHeight = 14.sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
