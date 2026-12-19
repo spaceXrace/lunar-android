@@ -102,7 +102,7 @@ cd installer
 cargo run --release          # build + run the app
 cargo test                   # tests + opt-in live test (skipped by default)
 cargo build --release        # target/release/lunar-installer
-./packaging/linux-package.sh 0.1.0 target/release/lunar-installer
+./packaging/linux-package.sh 0.1.1 target/release/lunar-installer
 ```
 
 Useful environment variables:
