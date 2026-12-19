@@ -849,6 +849,7 @@ fun HomeScreen(
                             }
                         },
                         onUninstallApp = { app -> appRepo.uninstallApp(app.packageName) },
+                        onUninstallSelf = { appRepo.uninstallSelf() },
                         onResetToDefaults = {
                             configRepo.resetToDefaults(apps)
                             customizeOpen = false

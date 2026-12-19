@@ -61,10 +61,12 @@ Lunar Launcher is designed first-class for both **Shield D-pad** AND Vincent's L
   - Release signing reads `LUNAR_KEYSTORE_PATH`, `LUNAR_KEYSTORE_PASSWORD`, `LUNAR_KEY_ALIAS`, `LUNAR_KEY_PASSWORD`; when `LUNAR_KEYSTORE_PATH` is unset it falls back to the local debug keystore for frictionless `adb install -r`.
 - **One-Command Build & Deploy:**
   ```bash
-  ./deploy_shield.sh
+  ./deploy_shield.sh                 # build + install + launch
+  ./deploy_shield.sh uninstall       # restore backup Home first, then pm uninstall Lunar
+  ./deploy_shield.sh restore-home    # recover a black screen (enable + select backup Home)
   ```
-  Builds the **R8-minified, non-debuggable release APK** (`app/build/outputs/apk/release/app-release.apk`), installs it to `192.168.3.45:5555`, grants `android.permission.READ_TV_LISTINGS`, and launches `dev.lunar.launcher/.MainActivity`.
-- **Launcher Safety Rule:** Never disable Projectivy (`com.spocky.projengmenu`) or stock launcher (`com.google.android.tvlauncher`) via ADB unless the user explicitly asks.
+  `deploy` builds the **R8-minified, non-debuggable release APK** (`app/build/outputs/apk/release/app-release.apk`), installs it to `192.168.3.45:5555`, grants `android.permission.READ_TV_LISTINGS`, and launches `dev.lunar.launcher/.MainActivity`.
+- **Launcher Safety Rule:** Never disable Projectivy (`com.spocky.projengmenu`) or stock launcher (`com.google.android.tvlauncher`) via ADB unless the user explicitly asks. Never uninstall Lunar Launcher while it is the only enabled HOME app: the installer, `deploy_shield.sh uninstall`, and in-app System → Uninstall Lunar Launcher all enable/select a backup Home launcher and verify it **before** removing Lunar; the installer also keeps a backup Home launcher enabled during install.
 
 ---
 

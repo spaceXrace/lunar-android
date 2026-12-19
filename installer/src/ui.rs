@@ -7,12 +7,13 @@ use eframe::egui::{
 };
 
 use crate::app::{
-    InstallerApp, Phase, ReleaseStatus, StageUi, StageUiStatus, WizardStep,
+    InstallerApp, MaintenanceAction, MaintenanceOutcome, Phase, ReleaseStatus, StageUi,
+    StageUiStatus, WizardStep,
 };
 use lunar_installer::constants::{
     KEYBOARD_RELEASES_URL, KEYBOARD_REPO_URL, LAUNCHER_RELEASES_URL, LAUNCHER_REPO_URL,
 };
-use lunar_installer::install::{can_install_on, device_label};
+use lunar_installer::install::{can_install_on, device_label, launcher_display_name};
 use lunar_installer::util::{format_bytes, format_percent, open_url, platform_label};
 
 // ------------------------------------------------------------------- palette
@@ -420,6 +421,7 @@ fn inset_frame() -> egui::Frame {
 
 fn notice_frame(kind: NoticeKind) -> egui::Frame {
     let (r, g, b) = match kind {
+        NoticeKind::Ok => (142u8, 240u8, 189u8),
         NoticeKind::Warn => (255u8, 208u8, 140u8),
         NoticeKind::Error => (255u8, 122u8, 132u8),
     };
@@ -432,12 +434,14 @@ fn notice_frame(kind: NoticeKind) -> egui::Frame {
 
 #[derive(Clone, Copy)]
 enum NoticeKind {
+    Ok,
     Warn,
     Error,
 }
 
 fn notice_text_color(kind: NoticeKind) -> Color32 {
     match kind {
+        NoticeKind::Ok => c(190, 248, 214, 245),
         NoticeKind::Warn => c(255, 226, 185, 240),
         NoticeKind::Error => c(255, 200, 204, 240),
     }
@@ -704,7 +708,7 @@ fn paint_background(ui: &mut Ui, app: &InstallerApp, rect: Rect) {
 
 fn draw_drop_overlay(ui: &mut Ui, app: &InstallerApp, rect: Rect) {
     let hovering = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
-    if !hovering || app.phase == Phase::Installing {
+    if !hovering || app.is_working() {
         return;
     }
     let painter = ui.painter();
@@ -799,7 +803,20 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
             progress: None,
         },
         WizardStep::Connect => {
-            if app.phase == Phase::Connecting {
+            if app.phase == Phase::Maintenance {
+                let title = match app.maintenance_action {
+                    Some(MaintenanceAction::Uninstall) => "Uninstalling Lunar Launcher…".to_string(),
+                    Some(MaintenanceAction::RestoreHome) => "Restoring a backup Home launcher…".to_string(),
+                    None => "Working on the Android box…".to_string(),
+                };
+                BandStatus {
+                    title,
+                    subtitle: "A backup Home launcher is enabled and selected before anything is removed, so the screen never goes blank.".to_string(),
+                    icon: BandIcon::Spinner,
+                    tint: CYAN,
+                    progress: None,
+                }
+            } else if app.phase == Phase::Connecting {
                 BandStatus {
                     title: format!("Connecting to {}…", app.target.trim()),
                     subtitle: "Accept the Allow debugging prompt on the Android box with its remote, then tick Always allow from this computer.".to_string(),
@@ -1259,7 +1276,7 @@ fn step_prepare(ui: &mut Ui, app: &InstallerApp) {
 fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
     let connected = app.device.is_some() && app.host.is_some();
     let connecting = app.phase == Phase::Connecting;
-    let installing = app.phase == Phase::Installing;
+    let installing = app.is_working();
     let scanning = app.scanning;
     step_card(ui, |ui| {
 
@@ -1525,6 +1542,10 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
             );
         }
 
+        if connected && !connecting {
+            maintenance_controls(ui, app);
+        }
+
         if let Some(error) = app.connect_error.clone() {
             ui.add_space(6.0);
             notice_frame(NoticeKind::Error).show(ui, |ui| {
@@ -1538,6 +1559,194 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
             });
         }
     });
+}
+
+fn maintenance_controls(ui: &mut Ui, app: &mut InstallerApp) {
+    let working = app.phase == Phase::Maintenance;
+    let lunar_installed = app
+        .device
+        .as_ref()
+        .map(|device| device.lunar_installed)
+        .unwrap_or(false);
+
+    if working {
+        ui.add_space(8.0);
+        inset_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                let time = ui.ctx().input(|input| input.time);
+                draw_spinner(ui.painter(), rect.center(), 7.0, time, TEXT);
+                ui.add_space(2.0);
+                let label = match app.maintenance_action {
+                    Some(MaintenanceAction::Uninstall) => {
+                        "Switching Home first, then uninstalling Lunar Launcher…"
+                    }
+                    Some(MaintenanceAction::RestoreHome) => "Enabling and selecting a backup Home launcher…",
+                    None => "Working on the Android box…",
+                };
+                wrapped_label(ui, label, 12.5, false, muted());
+            });
+        });
+        log_section(ui, app);
+        return;
+    }
+
+    ui.add_space(8.0);
+    if lunar_installed {
+        if app.uninstall_confirm {
+            notice_frame(NoticeKind::Warn).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                wrapped_label(
+                    ui,
+                    "Uninstall Lunar Launcher?",
+                    13.0,
+                    true,
+                    notice_text_color(NoticeKind::Warn),
+                );
+                wrapped_label(
+                    ui,
+                    "A backup Home launcher (Projectivy or Android TV Home) is enabled and selected first so the screen never goes blank, then Lunar Launcher is removed. Lunar Keyboard stays installed.",
+                    11.9,
+                    false,
+                    notice_text_color(NoticeKind::Warn),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if secondary_small(ui, "Cancel", true) {
+                        app.uninstall_confirm = false;
+                    }
+                    if button_sized(
+                        ui,
+                        "Uninstall and restore Home",
+                        BtnKind::Primary,
+                        app.uninstall_available(),
+                        None,
+                        Some(30.0),
+                    ) {
+                        app.start_uninstall();
+                    }
+                });
+            });
+        } else {
+            ui.horizontal(|ui| {
+                if secondary_small(ui, "Uninstall Lunar Launcher", app.uninstall_available()) {
+                    app.maintenance_outcome = None;
+                    app.maintenance_error = None;
+                    app.uninstall_confirm = true;
+                }
+                wrapped_label(
+                    ui,
+                    "Switches Home to a backup launcher first, so the box never lands on a black screen.",
+                    11.5,
+                    false,
+                    faint(),
+                );
+            });
+        }
+    } else {
+        ui.horizontal(|ui| {
+            if secondary_small(ui, "Restore Home launcher", app.restore_home_available()) {
+                app.maintenance_outcome = None;
+                app.maintenance_error = None;
+                app.start_restore_home();
+            }
+            wrapped_label(
+                ui,
+                "Fixes a blank screen by enabling and selecting another installed launcher.",
+                11.5,
+                false,
+                faint(),
+            );
+        });
+    }
+
+    if let Some(failure) = app.maintenance_error.clone() {
+        ui.add_space(6.0);
+        notice_frame(NoticeKind::Error).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            wrapped_label(ui, &failure.message, 12.2, false, notice_text_color(NoticeKind::Error));
+            if let Some(detail) = &failure.output {
+                if !detail.trim().is_empty() {
+                    wrapped_label(
+                        ui,
+                        detail.trim(),
+                        11.2,
+                        false,
+                        c(255, 200, 204, 190),
+                    );
+                }
+            }
+        });
+        ui.add_space(4.0);
+        log_section(ui, app);
+    }
+
+    if let Some(outcome) = app.maintenance_outcome.clone() {
+        ui.add_space(6.0);
+        notice_frame(NoticeKind::Ok).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let text_color = notice_text_color(NoticeKind::Ok);
+            match outcome {
+                MaintenanceOutcome::Uninstalled(report) => {
+                    let fallback_name = launcher_display_name(&report.home.fallback_package);
+                    wrapped_label(ui, "Lunar Launcher uninstalled", 13.0, true, text_color);
+                    wrapped_label(
+                        ui,
+                        &format!(
+                            "Home is now {fallback_name} ({}). Press Home on the remote to open it.",
+                            report.home.fallback_component
+                        ),
+                        12.0,
+                        false,
+                        text_color,
+                    );
+                    if let Some(enabled) = &report.home.enabled_package {
+                        wrapped_label(
+                            ui,
+                            &format!(
+                                "{} was enabled as the backup Home launcher.",
+                                launcher_display_name(enabled)
+                            ),
+                            11.5,
+                            false,
+                            text_color,
+                        );
+                    }
+                    for warning in &report.warnings {
+                        bullet_row(ui, warning, text_color, 11.5);
+                    }
+                }
+                MaintenanceOutcome::HomeRestored(report) => {
+                    let fallback_name = launcher_display_name(&report.fallback_package);
+                    wrapped_label(ui, "Home restored", 13.0, true, text_color);
+                    wrapped_label(
+                        ui,
+                        &format!(
+                            "Home is now {fallback_name} ({}). Press Home on the remote to open it.",
+                            report.fallback_component
+                        ),
+                        12.0,
+                        false,
+                        text_color,
+                    );
+                    if let Some(enabled) = &report.enabled_package {
+                        wrapped_label(
+                            ui,
+                            &format!(
+                                "{} was enabled as the backup Home launcher.",
+                                launcher_display_name(enabled)
+                            ),
+                            11.5,
+                            false,
+                            text_color,
+                        );
+                    }
+                }
+            }
+        });
+        ui.add_space(4.0);
+        log_section(ui, app);
+    }
 }
 
 fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
@@ -2339,7 +2548,7 @@ fn nav_footer(ui: &mut Ui, app: &mut InstallerApp) {
                                     ) {
                                         app.step = WizardStep::Install;
                                     }
-                                    let back_enabled = app.phase != Phase::Connecting;
+                                    let back_enabled = app.phase != Phase::Connecting && !app.is_working();
                                     if nav_button(
                                         ui,
                                         "← Back",

@@ -2,8 +2,8 @@ use serde::Serialize;
 
 use crate::adb::{AdbError, AdbTransport};
 use crate::constants::{
-    DEVICE_KEYBOARD_APK_PATH, DEVICE_LAUNCHER_APK_PATH, HOME_ACTIVITY, IME_ID, KEYBOARD_PACKAGE,
-    KEYBOARD_PERMISSIONS, LAUNCHER_PACKAGE, LAUNCHER_PERMISSIONS, MIN_SDK,
+    DEVICE_KEYBOARD_APK_PATH, DEVICE_LAUNCHER_APK_PATH, FALLBACK_LAUNCHERS, HOME_ACTIVITY, IME_ID,
+    KEYBOARD_PACKAGE, KEYBOARD_PERMISSIONS, LAUNCHER_PACKAGE, LAUNCHER_PERMISSIONS, MIN_SDK,
 };
 use crate::util::format_bytes;
 
@@ -113,6 +113,314 @@ pub struct InstallReport {
 pub struct InstallFailure {
     pub message: String,
     pub output: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HomeRestoreReport {
+    pub fallback_package: String,
+    pub fallback_component: String,
+    /// Package newly enabled by this operation, if any.
+    pub enabled_package: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UninstallReport {
+    pub home: HomeRestoreReport,
+    pub warnings: Vec<String>,
+}
+
+const HOME_QUERY_COMMAND: &str =
+    "cmd package query-activities --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME";
+const HOME_RESOLVE_COMMAND: &str =
+    "cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME";
+
+pub fn launcher_display_name(package: &str) -> &str {
+    match package {
+        "dev.lunar.launcher" => "Lunar Launcher",
+        "com.spocky.projengmenu" => "Projectivy Launcher",
+        "com.google.android.tvlauncher" => "Android TV Home",
+        "com.google.android.apps.tv.launcherx" => "Google TV Home",
+        _ => package,
+    }
+}
+
+pub fn component_package(component: &str) -> &str {
+    component.split('/').next().unwrap_or(component)
+}
+
+/// Extracts enabled HOME activity components from `cmd package query-activities`
+/// output, ignoring Android's blank `FallbackHome` placeholder.
+pub fn parse_home_components(output: &str) -> Vec<String> {
+    let mut components = Vec::new();
+    for raw in output.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.contains(char::is_whitespace) {
+            continue;
+        }
+        let Some((package, activity)) = line.split_once('/') else {
+            continue;
+        };
+        if package.is_empty() || !package.contains('.') || activity.is_empty() {
+            continue;
+        }
+        if line.contains("FallbackHome") {
+            continue;
+        }
+        let component = line.to_string();
+        if !components.contains(&component) {
+            components.push(component);
+        }
+    }
+    components
+}
+
+fn select_enabled_fallback(components: &[String]) -> Option<String> {
+    let candidates: Vec<&String> = components
+        .iter()
+        .filter(|component| component_package(component) != LAUNCHER_PACKAGE)
+        .collect();
+    for package in FALLBACK_LAUNCHERS {
+        if let Some(component) = candidates
+            .iter()
+            .find(|component| component_package(component) == package)
+        {
+            return Some((*component).clone());
+        }
+    }
+    candidates.first().map(|component| (*component).clone())
+}
+
+fn enable_known_fallback<T: AdbTransport + ?Sized>(
+    adb: &mut T,
+    on_log: &mut dyn FnMut(&str),
+) -> Option<(String, String)> {
+    for package in FALLBACK_LAUNCHERS {
+        let path = adb.shell(&format!("pm path {package}")).unwrap_or_default();
+        if !parse_installed_package(&path) {
+            continue;
+        }
+        let enable = format!("pm enable --user 0 {package}");
+        match adb.shell(&enable) {
+            Ok(output) => {
+                let trimmed = output.trim();
+                on_log(&format!(
+                    "pm enable {package}: {}",
+                    if trimmed.is_empty() { "(no output)" } else { trimmed }
+                ));
+            }
+            Err(error) => {
+                on_log(&format!("pm enable {package}: {error}"));
+                continue;
+            }
+        }
+        let output = adb.shell(HOME_QUERY_COMMAND).unwrap_or_default();
+        let components = parse_home_components(&output);
+        if let Some(component) = components
+            .iter()
+            .find(|component| component_package(component) == package)
+        {
+            return Some((component.clone(), package.to_string()));
+        }
+    }
+    None
+}
+
+/// Enables a backup HOME launcher (without selecting it) if Lunar is currently
+/// the only enabled Home activity. Used by the installer so a later uninstall
+/// always falls back to a real launcher instead of Android's blank screen.
+fn ensure_backup_home_for_install<T: AdbTransport + ?Sized>(
+    adb: &mut T,
+    on_log: &mut dyn FnMut(&str),
+) -> bool {
+    let output = match adb.shell(HOME_QUERY_COMMAND) {
+        Ok(output) => output,
+        Err(error) => {
+            on_log(&format!("Backup Home check failed: {error}"));
+            return true;
+        }
+    };
+    if output.trim().is_empty() {
+        // Older builds may not support query-activities; don't alarm on unknown output.
+        return true;
+    }
+    let components = parse_home_components(&output);
+    if let Some(component) = select_enabled_fallback(&components) {
+        on_log(&format!("Backup Home launcher available: {component}"));
+        return true;
+    }
+    if !output.contains("FallbackHome") && !output.contains("Activity") {
+        // Unrecognized output shape; don't guess that a backup is missing.
+        return true;
+    }
+    on_log("No backup Home launcher is enabled; enabling one for safe uninstall.");
+    if let Some((component, package)) = enable_known_fallback(adb, on_log) {
+        on_log(&format!(
+            "Enabled backup Home launcher {} ({component})",
+            launcher_display_name(&package)
+        ));
+        return true;
+    }
+    false
+}
+
+/// Picks an enabled backup Home launcher (enabling a known installed launcher if
+/// necessary), makes it the default Home app, and verifies the switch.
+pub fn restore_home<T: AdbTransport + ?Sized>(
+    adb: &mut T,
+    on_log: &mut dyn FnMut(&str),
+) -> Result<HomeRestoreReport, InstallFailure> {
+    let query_output = adb.shell(HOME_QUERY_COMMAND).unwrap_or_default();
+    let components = parse_home_components(&query_output);
+    let mut enabled_package = None;
+    let (component, package) = if let Some(component) = select_enabled_fallback(&components) {
+        let package = component_package(&component).to_string();
+        (component, package)
+    } else {
+        on_log("No enabled backup Home launcher found; enabling one…");
+        match enable_known_fallback(adb, on_log) {
+            Some((component, package)) => {
+                let component_package_name = component_package(&component).to_string();
+                enabled_package = Some(package);
+                (component, component_package_name)
+            }
+            None => {
+                return Err(InstallFailure {
+                    message: "No backup Home launcher is available. Enable Android TV Home (or another launcher) in Settings → Apps on the Android box first.".to_string(),
+                    output: None,
+                })
+            }
+        }
+    };
+    let fallback_name = launcher_display_name(&package);
+
+    let remove_role = format!(
+        "cmd role remove-role-holder --user 0 android.app.role.HOME {LAUNCHER_PACKAGE}"
+    );
+    match adb.shell(&remove_role) {
+        Ok(text) => on_log(&format!("remove-role-holder: {}", describe_output(&text))),
+        Err(error) => on_log(&format!("remove-role-holder: {error}")),
+    }
+
+    let add_role = format!(
+        "cmd role add-role-holder --user 0 android.app.role.HOME {package}"
+    );
+    match adb.shell(&add_role) {
+        Ok(text) => on_log(&format!("add-role-holder: {}", describe_output(&text))),
+        Err(error) => on_log(&format!("add-role-holder: {error}")),
+    }
+
+    let set_activity = format!("cmd package set-home-activity --user 0 {component}");
+    match adb.shell(&set_activity) {
+        Ok(text) => on_log(&format!("set-home-activity: {}", describe_output(&text))),
+        Err(error) => on_log(&format!("set-home-activity: {error}")),
+    }
+
+    let launcher = adb.shell("cmd shortcut get-default-launcher").unwrap_or_default();
+    let resolved = adb.shell(HOME_RESOLVE_COMMAND).unwrap_or_default();
+    if !launcher.trim().is_empty() {
+        on_log(&format!("default launcher: {}", launcher.trim()));
+    }
+    if !resolved.trim().is_empty() {
+        let last = resolved
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("")
+            .trim();
+        on_log(&format!("resolved home activity: {last}"));
+    }
+    let chosen = launcher.contains(&package) || resolved.contains(&package);
+    if !chosen {
+        let mut detail = String::new();
+        if !launcher.trim().is_empty() {
+            detail.push_str(launcher.trim());
+        }
+        if !resolved.trim().is_empty() {
+            if !detail.is_empty() {
+                detail.push('\n');
+            }
+            detail.push_str(resolved.trim());
+        }
+        return Err(InstallFailure {
+            message: format!(
+                "Couldn't switch Home to {fallback_name}. Enable it in Android Settings → Apps on the Android box, then try again."
+            ),
+            output: if detail.is_empty() { None } else { Some(detail) },
+        });
+    }
+    Ok(HomeRestoreReport {
+        fallback_package: package,
+        fallback_component: component,
+        enabled_package,
+    })
+}
+
+fn describe_output(text: &str) -> &str {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        "(no output)"
+    } else {
+        trimmed
+    }
+}
+
+/// Restores a backup Home launcher first, then uninstalls Lunar Launcher. The
+/// uninstall is refused if no fallback Home can be selected, so removing Lunar
+/// can never leave an Android TV box on a black screen.
+pub fn uninstall_lunar<T: AdbTransport + ?Sized>(
+    adb: &mut T,
+    on_log: &mut dyn FnMut(&str),
+) -> Result<UninstallReport, InstallFailure> {
+    on_log("Preparing a backup Home launcher before removing Lunar Launcher…");
+    let home = restore_home(adb, on_log)?;
+    on_log(&format!(
+        "Home switched to {} ({})",
+        launcher_display_name(&home.fallback_package),
+        home.fallback_component
+    ));
+
+    on_log("Uninstalling Lunar Launcher…");
+    let output = match adb.shell(&format!("pm uninstall {LAUNCHER_PACKAGE}")) {
+        Ok(output) => output,
+        Err(error) => {
+            return Err(InstallFailure {
+                message: format!(
+                    "Couldn't uninstall Lunar Launcher ({error}). Home was already switched to {} so the Android box stays usable.",
+                    launcher_display_name(&home.fallback_package)
+                ),
+                output: None,
+            })
+        }
+    };
+    let trimmed = output.trim();
+    on_log(&format!("pm uninstall: {}", describe_output(trimmed)));
+    let lower = trimmed.to_lowercase();
+    let succeeded = lower.contains("success") && !lower.contains("failure");
+    if !succeeded {
+        return Err(InstallFailure {
+            message: format!(
+                "Couldn't uninstall Lunar Launcher. Home was already switched to {} so the Android box stays usable.",
+                launcher_display_name(&home.fallback_package)
+            ),
+            output: if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            },
+        });
+    }
+
+    let _ = adb.shell("input keyevent KEYCODE_HOME");
+    let resolved = adb.shell(HOME_RESOLVE_COMMAND).unwrap_or_default();
+    let mut warnings = Vec::new();
+    if !resolved.trim().is_empty() && !resolved.contains(&home.fallback_package) {
+        warnings.push(format!(
+            "Lunar Launcher was uninstalled, but Android didn't confirm {} as Home. Press Home on the remote; if needed, pick {} in Settings → Apps → Default apps.",
+            launcher_display_name(&home.fallback_package),
+            launcher_display_name(&home.fallback_package)
+        ));
+    }
+    Ok(UninstallReport { home, warnings })
 }
 
 impl std::fmt::Display for InstallFailure {
@@ -465,6 +773,10 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
         on_stage(InstallStageId::Home, StageUpdate::active(None));
         let mut command_error: Option<String> = None;
         let mut first_output: Option<String> = None;
+
+        if !ensure_backup_home_for_install(adb, on_log) {
+            warnings.push("Lunar Launcher will become Home, but no backup Home launcher is enabled. Enable Android TV Home in Settings → Apps so uninstalling Lunar Launcher can't leave a blank screen.".to_string());
+        }
 
         let set_activity = format!("cmd package set-home-activity --user 0 {HOME_ACTIVITY}");
         match adb.shell(&set_activity) {

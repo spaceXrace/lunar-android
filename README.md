@@ -67,6 +67,18 @@ The **Native Content Suggestions** permission (`TV Listings`) can be granted dir
 
 ---
 
+## Uninstalling
+
+Lunar Launcher restores or enables a backup Home launcher (Projectivy or Android TV Home) **before** removing itself, so uninstalling never leaves a black Home screen:
+
+- **Desktop Installer:** Connect to your Android box and click **Uninstall Lunar Launcher** and confirm. If the box is already stuck on a blank screen, click **Restore Home launcher** instead — it enables and selects an installed backup launcher.
+- **From Lunar Launcher:** Open **Settings → System → Uninstall Lunar Launcher**. Lunar checks for another enabled Home launcher first and opens Android's uninstaller only when it's safe; otherwise it points you to Android Settings to enable a backup launcher.
+- **Command line (Shield):** `./deploy_shield.sh uninstall` switches Home to a backup launcher first and then uninstalls Lunar Launcher. If only a blank screen remains, `./deploy_shield.sh restore-home` enables and selects the stock launcher over ADB.
+
+Installing Lunar Launcher with the desktop installer also leaves a backup Home launcher enabled, so removing it later from Android Settings falls back to a real launcher automatically. Lunar Keyboard stays installed unless you uninstall it separately.
+
+---
+
 ## Building from Source
 
 ### Android App (requires JDK 21 &amp; Android SDK)
@@ -81,7 +93,9 @@ export ANDROID_HOME="$HOME/Android/Sdk"
 Or build, install, grant `READ_TV_LISTINGS`, and launch on a networked Shield in one command:
 
 ```bash
-./deploy_shield.sh
+./deploy_shield.sh                 # deploy
+./deploy_shield.sh uninstall       # restore Home first, then uninstall Lunar
+./deploy_shield.sh restore-home    # fix a blank screen by enabling/selecting a backup launcher
 ```
 
 Always test and ship the R8-minified release APK (`app/build/outputs/apk/release/app-release.apk`) to preserve locked 60 FPS performance.

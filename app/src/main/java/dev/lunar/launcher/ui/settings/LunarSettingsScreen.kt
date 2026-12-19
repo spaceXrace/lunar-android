@@ -306,6 +306,7 @@ fun LunarSettingsScreen(
     onRequestTvPermission: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onUninstallApp: (AppEntry) -> Unit,
+    onUninstallSelf: () -> Unit,
     onResetToDefaults: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -367,7 +368,8 @@ fun LunarSettingsScreen(
                         onPop = { pop() }, onBack = { handleBack() },
                         onRequestTvPermission = onRequestTvPermission,
                         onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                        onUninstallApp = onUninstallApp, onResetToDefaults = onResetToDefaults,
+                        onUninstallApp = onUninstallApp, onUninstallSelf = onUninstallSelf,
+                        onResetToDefaults = onResetToDefaults,
                     )
                 }
             }

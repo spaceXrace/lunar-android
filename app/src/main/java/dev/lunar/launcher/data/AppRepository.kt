@@ -345,6 +345,20 @@ class AppRepository(context: Context) {
         }
     }
 
+    /** Opens Android's uninstaller for Lunar Launcher itself. */
+    fun uninstallSelf(): Boolean {
+        return try {
+            val intent = Intent(
+                Intent.ACTION_DELETE,
+                Uri.parse("package:${appContext.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /** Unregisters the package receiver and cancels background work. */
     fun cleanup() {
         if (receiverRegistered) {

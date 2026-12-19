@@ -6,6 +6,14 @@ pub const KEYBOARD_PACKAGE: &str = "dev.lunar.keyboard";
 pub const IME_ID: &str = "dev.lunar.keyboard/.LunarImeService";
 pub const KEYBOARD_PERMISSIONS: [&str; 1] = ["android.permission.RECORD_AUDIO"];
 
+/// Backup Home launchers that Lunar may enable before taking over Home or
+/// before uninstalling itself. Order is preference order.
+pub const FALLBACK_LAUNCHERS: [&str; 3] = [
+    "com.spocky.projengmenu",
+    "com.google.android.tvlauncher",
+    "com.google.android.apps.tv.launcherx",
+];
+
 pub const MIN_SDK: u32 = 29;
 pub const DEVICE_LAUNCHER_APK_PATH: &str = "/data/local/tmp/lunar-launcher.apk";
 pub const DEVICE_KEYBOARD_APK_PATH: &str = "/data/local/tmp/lunar-keyboard.apk";

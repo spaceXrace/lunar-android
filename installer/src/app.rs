@@ -15,8 +15,9 @@ use lunar_installer::constants::{
     ENV_LEGACY_DEVICE_ADDR, ENV_USER_DATA_DIR,
 };
 use lunar_installer::install::{
-    self, can_install_on, device_label, DeviceInfo, InstallFailure, InstallOptions,
-    InstallReport, InstallStageId, StageStatus, StageUpdate,
+    self, can_install_on, device_label, launcher_display_name, restore_home, uninstall_lunar,
+    DeviceInfo, HomeRestoreReport, InstallFailure, InstallOptions, InstallReport, InstallStageId,
+    StageStatus, StageUpdate, UninstallReport,
 };
 use lunar_installer::key::{default_key_name, AdbKey};
 use lunar_installer::network::{self, ScanResult};
@@ -37,7 +38,20 @@ pub enum Phase {
     Connecting,
     Connected,
     Installing,
+    Maintenance,
     Done,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MaintenanceAction {
+    RestoreHome,
+    Uninstall,
+}
+
+#[derive(Clone, Debug)]
+pub enum MaintenanceOutcome {
+    HomeRestored(HomeRestoreReport),
+    Uninstalled(UninstallReport),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,6 +96,8 @@ enum WorkerEvent {
     ReleaseFinished(ReleaseResult),
     KeyboardReleaseFinished(ReleaseResult),
     Install(InstallEvent),
+    MaintenanceLog(String),
+    MaintenanceFinished(Result<MaintenanceOutcome, InstallFailure>),
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -119,6 +135,10 @@ pub struct InstallerApp {
     pub overall_progress: f32,
     pub result: Option<InstallReport>,
     pub install_error: Option<InstallFailure>,
+    pub uninstall_confirm: bool,
+    pub maintenance_action: Option<MaintenanceAction>,
+    pub maintenance_outcome: Option<MaintenanceOutcome>,
+    pub maintenance_error: Option<InstallFailure>,
     pub log: Vec<String>,
     pub show_log: bool,
     pub copy_feedback_until: Option<Instant>,
@@ -183,6 +203,10 @@ impl InstallerApp {
             overall_progress: 0.0,
             result: None,
             install_error: None,
+            uninstall_confirm: false,
+            maintenance_action: None,
+            maintenance_outcome: None,
+            maintenance_error: None,
             log: Vec::new(),
             show_log: false,
             copy_feedback_until: None,
@@ -248,9 +272,25 @@ impl InstallerApp {
     pub fn busy(&self) -> bool {
         self.scanning
             || self.phase == Phase::Connecting
-            || self.phase == Phase::Installing
+            || self.is_working()
             || self.release_in_flight
             || self.keyboard_release_in_flight
+    }
+
+    pub fn is_working(&self) -> bool {
+        matches!(self.phase, Phase::Installing | Phase::Maintenance)
+    }
+
+    pub fn uninstall_available(&self) -> bool {
+        self.device
+            .as_ref()
+            .map(|device| device.lunar_installed)
+            .unwrap_or(false)
+            && matches!(self.phase, Phase::Connected | Phase::Done)
+    }
+
+    pub fn restore_home_available(&self) -> bool {
+        self.device.is_some() && matches!(self.phase, Phase::Connected | Phase::Done)
     }
 
     pub fn selected_local_or_release(&self) -> bool {
@@ -285,7 +325,7 @@ impl InstallerApp {
     }
 
     pub fn install_again(&mut self) {
-        if self.phase == Phase::Installing {
+        if self.is_working() {
             return;
         }
         if self.device.is_some() {
@@ -347,7 +387,7 @@ impl InstallerApp {
     }
 
     pub fn refresh_release(&mut self) {
-        if matches!(self.phase, Phase::Installing) {
+        if self.is_working() {
             return;
         }
         self.start_release();
@@ -356,7 +396,7 @@ impl InstallerApp {
     // -------------------------------------------------------------- connecting
 
     pub fn connect(&mut self) {
-        if matches!(self.phase, Phase::Connecting | Phase::Installing) {
+        if self.phase == Phase::Connecting || self.is_working() {
             return;
         }
         let target_input = self.target.trim().to_string();
@@ -458,6 +498,10 @@ impl InstallerApp {
         self.port = DEFAULT_ADB_PORT;
         self.connect_error = None;
         self.install_error = None;
+        self.uninstall_confirm = false;
+        self.maintenance_action = None;
+        self.maintenance_outcome = None;
+        self.maintenance_error = None;
         self.result = None;
         self.stages.clear();
         self.overall_progress = 0.0;
@@ -467,7 +511,7 @@ impl InstallerApp {
     }
 
     pub fn disconnect(&mut self) {
-        if self.phase == Phase::Installing {
+        if self.is_working() {
             return;
         }
         self.disconnect_session(true);
@@ -476,7 +520,7 @@ impl InstallerApp {
     // ------------------------------------------------------------------ build
 
     pub fn apply_local_apk_input(&mut self) {
-        if self.phase == Phase::Installing {
+        if self.is_working() {
             return;
         }
         let path = self.local_apk_input.trim().to_string();
@@ -507,7 +551,7 @@ impl InstallerApp {
     }
 
     pub fn validate_and_set_local_apk(&mut self, path: &str) {
-        if self.phase == Phase::Installing {
+        if self.is_working() {
             return;
         }
         self.local_apk_input = path.to_string();
@@ -525,9 +569,12 @@ impl InstallerApp {
     // ---------------------------------------------------------------- install
 
     pub fn start_install(&mut self) {
-        if matches!(self.phase, Phase::Installing) || !self.install_available() {
+        if self.is_working() || !self.install_available() {
             return;
         }
+        self.uninstall_confirm = false;
+        self.maintenance_outcome = None;
+        self.maintenance_error = None;
         let options = self.options;
         let use_local_launcher = self.local_apk.is_some();
         let use_local_keyboard = self.local_keyboard_apk.is_some();
@@ -743,12 +790,74 @@ impl InstallerApp {
         });
     }
 
+    // ------------------------------------------------------------- maintenance
+
+    pub fn start_uninstall(&mut self) {
+        if !self.uninstall_available() {
+            return;
+        }
+        self.start_maintenance(MaintenanceAction::Uninstall);
+    }
+
+    pub fn start_restore_home(&mut self) {
+        if !self.restore_home_available() {
+            return;
+        }
+        self.start_maintenance(MaintenanceAction::RestoreHome);
+    }
+
+    fn start_maintenance(&mut self, action: MaintenanceAction) {
+        if self.is_working() || self.phase == Phase::Connecting || self.device.is_none() {
+            return;
+        }
+        let label = match action {
+            MaintenanceAction::RestoreHome => "Restoring a backup Home launcher…",
+            MaintenanceAction::Uninstall => "Uninstalling Lunar Launcher…",
+        };
+        self.phase = Phase::Maintenance;
+        self.maintenance_action = Some(action);
+        self.maintenance_outcome = None;
+        self.maintenance_error = None;
+        self.uninstall_confirm = false;
+        self.log(label);
+        let session = Arc::clone(&self.session);
+        let tx = self.event_tx.clone();
+        thread::spawn(move || {
+            let mut log_cb = |line: &str| {
+                let _ = tx.send(WorkerEvent::MaintenanceLog(line.to_string()));
+            };
+            let outcome = (|| -> Result<MaintenanceOutcome, InstallFailure> {
+                let mut client = {
+                    let mut guard = session.lock().map_err(|_| InstallFailure {
+                        message: "Internal error.".to_string(),
+                        output: None,
+                    })?;
+                    guard.take().ok_or_else(|| InstallFailure {
+                        message: "Connect to your Android box first.".to_string(),
+                        output: None,
+                    })?
+                };
+                let result = match action {
+                    MaintenanceAction::RestoreHome => restore_home(&mut client, &mut log_cb)
+                        .map(MaintenanceOutcome::HomeRestored),
+                    MaintenanceAction::Uninstall => uninstall_lunar(&mut client, &mut log_cb)
+                        .map(MaintenanceOutcome::Uninstalled),
+                };
+                if let Ok(mut guard) = session.lock() {
+                    *guard = Some(client);
+                }
+                result
+            })();
+            let _ = tx.send(WorkerEvent::MaintenanceFinished(outcome));
+        });
+    }
+
     // ----------------------------------------------------------------- events
 
     pub fn logic(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
         for file in dropped {
-            if self.phase == Phase::Installing {
+            if self.is_working() {
                 break;
             }
             let path = file.path();
@@ -842,6 +951,10 @@ impl InstallerApp {
                             self.port = port;
                             self.connect_error = None;
                             self.install_error = None;
+                            self.uninstall_confirm = false;
+                            self.maintenance_action = None;
+                            self.maintenance_outcome = None;
+                            self.maintenance_error = None;
                             self.result = None;
                         }
                         Err(message) => {
@@ -962,6 +1075,52 @@ impl InstallerApp {
                             self.install_error = Some(failure);
                         }
                     },
+                },
+                WorkerEvent::MaintenanceLog(line) => self.log(line),
+                WorkerEvent::MaintenanceFinished(result) => match result {
+                    Ok(outcome) => {
+                        self.phase = Phase::Connected;
+                        self.maintenance_action = None;
+                        self.maintenance_error = None;
+                        match &outcome {
+                            MaintenanceOutcome::Uninstalled(report) => {
+                                self.log(format!(
+                                    "Finished: Lunar Launcher uninstalled. Home is now {}.",
+                                    launcher_display_name(&report.home.fallback_package)
+                                ));
+                                if let Some(device) = &mut self.device {
+                                    device.lunar_installed = false;
+                                    device.lunar_version = None;
+                                }
+                                self.result = None;
+                                self.stages.clear();
+                                self.overall_progress = 0.0;
+                                for warning in &report.warnings {
+                                    self.log(format!("Warning: {warning}"));
+                                }
+                            }
+                            MaintenanceOutcome::HomeRestored(report) => {
+                                self.log(format!(
+                                    "Finished: Home restored to {} ({}).",
+                                    launcher_display_name(&report.fallback_package),
+                                    report.fallback_component
+                                ));
+                            }
+                        }
+                        self.step = WizardStep::Connect;
+                        self.maintenance_outcome = Some(outcome);
+                    }
+                    Err(failure) => {
+                        self.phase = Phase::Connected;
+                        self.maintenance_action = None;
+                        self.log(format!("Home/uninstall action failed: {}", failure.message));
+                        if let Some(output) = &failure.output {
+                            if !output.trim().is_empty() {
+                                self.log(output.clone());
+                            }
+                        }
+                        self.maintenance_error = Some(failure);
+                    }
                 },
             }
         }

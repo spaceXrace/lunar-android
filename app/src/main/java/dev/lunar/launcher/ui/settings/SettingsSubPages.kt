@@ -2,8 +2,12 @@
 
 package dev.lunar.launcher.ui.settings
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -261,6 +265,7 @@ internal fun SettingsPageContent(
     onRequestTvPermission: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onUninstallApp: (AppEntry) -> Unit,
+    onUninstallSelf: () -> Unit,
     onResetToDefaults: () -> Unit,
 ) {
     val pageKey = page.key()
@@ -283,7 +288,8 @@ internal fun SettingsPageContent(
         SettingsPage.AppsGroup -> AppsGroupSettingsPage(config, apps, focusedIndex, onFocusChange, onPush, pageKey)
         SettingsPage.SystemGroup -> SystemGroupSettingsPage(
             channels, watchNextPrograms, hasTvPermission, tvLoading, tvRepo, focusedIndex,
-            onFocusChange, pageKey, onRequestTvPermission, onOpenAccessibilitySettings, onResetToDefaults,
+            onFocusChange, pageKey, onRequestTvPermission, onOpenAccessibilitySettings,
+            onUninstallSelf, onResetToDefaults,
         )
         SettingsPage.HiddenApps -> HiddenAppsSettingsPage(config, apps, configRepo, focusedIndex, onFocusChange, pageKey)
         SettingsPage.UninstallApps -> UninstallAppsSettingsPage(apps, focusedIndex, onFocusChange, pageKey, onUninstallApp)
@@ -937,17 +943,26 @@ private fun SystemGroupSettingsPage(
     pageKey: String,
     onRequestTvPermission: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onUninstallSelf: () -> Unit,
     onResetToDefaults: () -> Unit,
 ) {
     var resetConfirm by remember { mutableStateOf(false) }
+    var uninstallConfirm by remember { mutableStateOf(false) }
     LaunchedEffect(resetConfirm) {
         if (resetConfirm) {
             delay(4000)
             resetConfirm = false
         }
     }
+    LaunchedEffect(uninstallConfirm) {
+        if (uninstallConfirm) {
+            delay(4000)
+            uninstallConfirm = false
+        }
+    }
     val latestOnRequestTvPermission = rememberUpdatedState(onRequestTvPermission)
     val latestOnOpenAccessibility = rememberUpdatedState(onOpenAccessibilitySettings)
+    val latestOnUninstallSelf = rememberUpdatedState(onUninstallSelf)
     val latestOnReset = rememberUpdatedState(onResetToDefaults)
     val channelCount = channels.size
     val watchCount = watchNextPrograms.size
@@ -961,7 +976,11 @@ private fun SystemGroupSettingsPage(
         context.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
             ?.activityInfo?.packageName == context.packageName
     }
-    val items = remember(hasTvPermission, tvLoading, refreshValue, isDefaultHome, resetConfirm) {
+    val hasAlternateHome = remember(context) { hasAlternativeHomeLauncher(context) }
+    val items = remember(
+        hasTvPermission, tvLoading, refreshValue, isDefaultHome, resetConfirm,
+        uninstallConfirm, hasAlternateHome,
+    ) {
         buildList {
             if (!hasTvPermission) {
                 add(
@@ -999,6 +1018,53 @@ private fun SystemGroupSettingsPage(
             }
             add(
                 SettingsRowItem(
+                    key = "system_uninstall",
+                    title = if (uninstallConfirm) "Select again to uninstall" else "Uninstall Lunar Launcher",
+                    value = when {
+                        uninstallConfirm -> "Confirm"
+                        !hasAlternateHome -> "Backup Home needed"
+                        else -> null
+                    },
+                    description = when {
+                        !hasAlternateHome ->
+                            "Enable another Home launcher (like Android TV Home) in Android Settings first — otherwise uninstalling would leave the Home screen blank."
+                        uninstallConfirm ->
+                            "Opens Android’s uninstaller. Home returns to your other launcher."
+                        else ->
+                            "Opens Android’s uninstaller and returns Home to your other launcher."
+                    },
+                    icon = Icons.Outlined.Delete, showChevron = true, danger = true,
+                    onClick = {
+                        if (!hasAlternateHome) {
+                            val opened = runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }.isSuccess
+                            if (opened) {
+                                Toast.makeText(
+                                    context,
+                                    "Enable another Home launcher (Android TV Home) first",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Open Settings > Apps and enable another Home launcher first",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        } else if (uninstallConfirm) {
+                            uninstallConfirm = false
+                            latestOnUninstallSelf.value()
+                        } else {
+                            uninstallConfirm = true
+                        }
+                    },
+                ),
+            )
+            add(
+                SettingsRowItem(
                     key = "system_reset",
                     title = if (resetConfirm) "Select again to reset" else "Reset Home",
                     value = if (resetConfirm) "Confirm" else null,
@@ -1017,6 +1083,29 @@ private fun SystemGroupSettingsPage(
         }
     }
     SettingsListPage("System", items, focusedIndex, onFocusChange, pageKey, Icons.Outlined.Settings)
+}
+
+private fun hasAlternativeHomeLauncher(context: Context): Boolean {
+    val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+    val resolved = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.queryIntentActivities(
+                homeIntent,
+                PackageManager.ResolveInfoFlags.of(0L),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.queryIntentActivities(homeIntent, 0)
+        }
+    }.getOrNull().orEmpty()
+    return resolved.any { resolveInfo ->
+        val info = resolveInfo.activityInfo ?: return@any false
+        val pkg = info.packageName ?: return@any false
+        pkg != context.packageName &&
+            info.name?.contains("FallbackHome") != true &&
+            info.enabled &&
+            (info.applicationInfo?.enabled ?: true)
+    }
 }
 
 @Composable

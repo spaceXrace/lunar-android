@@ -3,9 +3,11 @@ use lunar_installer::constants::{
     DEVICE_KEYBOARD_APK_PATH, DEVICE_LAUNCHER_APK_PATH,
 };
 use lunar_installer::install::{
-    describe_install_failure, install_lunar, pm_install_succeeded, read_device_info,
-    InstallOptions, InstallStageId, StageStatus,
+    describe_install_failure, install_lunar, parse_home_components, pm_install_succeeded,
+    read_device_info, restore_home, uninstall_lunar, InstallOptions, InstallStageId, StageStatus,
 };
+use std::cell::RefCell;
+use std::rc::Rc;
 
 struct FakeAdb {
     pushed: Vec<(String, Vec<u8>, u32)>,
@@ -445,6 +447,259 @@ fn failure_helpers_map_known_codes() {
     assert!(!pm_install_succeeded("Failure [INSTALL_FAILED_INVALID_APK]"));
     assert!(!pm_install_succeeded("Failure [X]\nSuccess"));
     assert!(!pm_install_succeeded(""));
+}
+
+const HOME_QUERY: &str =
+    "cmd package query-activities --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME";
+const RESOLVE_HOME: &str =
+    "cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME";
+
+fn home_output(components: &[&str]) -> String {
+    let mut out = format!("{} activities found:\n", components.len());
+    for (index, component) in components.iter().enumerate() {
+        out.push_str(&format!(
+            "  Activity #{index}:\n    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n    {component}\n"
+        ));
+    }
+    out
+}
+
+#[test]
+fn parses_enabled_home_components_and_ignores_fallback_home() {
+    let output = home_output(&[
+        "com.android.tv.settings/.system.FallbackHome",
+        "com.google.android.tvlauncher/.MainActivity",
+        "dev.lunar.launcher/.MainActivity",
+        "com.google.android.tvlauncher/.MainActivity",
+    ]);
+    assert_eq!(
+        parse_home_components(&output),
+        vec![
+            "com.google.android.tvlauncher/.MainActivity",
+            "dev.lunar.launcher/.MainActivity"
+        ]
+    );
+}
+
+#[test]
+fn uninstall_switches_home_before_removing_lunar_launcher() {
+    let mut adb = FakeAdb::new(|command| match command {
+        cmd if cmd == HOME_QUERY => home_output(&[
+            "com.android.tv.settings/.system.FallbackHome",
+            "com.google.android.tvlauncher/.MainActivity",
+        ]),
+        "cmd role remove-role-holder --user 0 android.app.role.HOME dev.lunar.launcher" => {
+            String::new()
+        }
+        "cmd role add-role-holder --user 0 android.app.role.HOME com.google.android.tvlauncher" => {
+            String::new()
+        }
+        "cmd package set-home-activity --user 0 com.google.android.tvlauncher/.MainActivity" => {
+            "Success".to_string()
+        }
+        "cmd shortcut get-default-launcher" => {
+            "Launcher: ComponentInfo{com.google.android.tvlauncher/com.google.android.tvlauncher.MainActivity}\nSuccess".to_string()
+        }
+        cmd if cmd == RESOLVE_HOME => {
+            "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.google.android.tvlauncher/.MainActivity".to_string()
+        }
+        "pm uninstall dev.lunar.launcher" => "Success".to_string(),
+        _ => String::new(),
+    });
+    let mut logs = Vec::new();
+    let report = uninstall_lunar(&mut adb, &mut |line| logs.push(line.to_string()))
+        .expect("uninstall succeeds");
+    assert_eq!(report.home.fallback_package, "com.google.android.tvlauncher");
+    assert_eq!(
+        report.home.fallback_component,
+        "com.google.android.tvlauncher/.MainActivity"
+    );
+    assert!(report.home.enabled_package.is_none());
+    assert!(report.warnings.is_empty());
+
+    let position = |needle: &str| {
+        adb.commands
+            .iter()
+            .position(|cmd| cmd == needle)
+            .unwrap_or_else(|| panic!("missing command or wrong order: {needle}"))
+    };
+    let remove_role = position(
+        "cmd role remove-role-holder --user 0 android.app.role.HOME dev.lunar.launcher",
+    );
+    let add_role = position(
+        "cmd role add-role-holder --user 0 android.app.role.HOME com.google.android.tvlauncher",
+    );
+    let set_home =
+        position("cmd package set-home-activity --user 0 com.google.android.tvlauncher/.MainActivity");
+    let uninstall = position("pm uninstall dev.lunar.launcher");
+    assert!(remove_role < set_home);
+    assert!(add_role < set_home);
+    assert!(set_home < uninstall);
+    assert!(!adb
+        .commands
+        .iter()
+        .any(|cmd| cmd.starts_with("pm enable")));
+    assert!(logs.iter().any(|line| line.contains("Home switched to Android TV Home")));
+}
+
+#[test]
+fn uninstall_refuses_to_leave_the_box_without_a_home_launcher() {
+    let mut adb = FakeAdb::new(|command| match command {
+        cmd if cmd == HOME_QUERY => {
+            home_output(&["com.android.tv.settings/.system.FallbackHome"])
+        }
+        _ => String::new(),
+    });
+    let mut logs = Vec::new();
+    let failure = uninstall_lunar(&mut adb, &mut |line| logs.push(line.to_string()))
+        .expect_err("no fallback Home should block uninstall");
+    assert!(failure.message.contains("No backup Home launcher"));
+    assert!(!adb
+        .commands
+        .iter()
+        .any(|cmd| cmd.starts_with("pm uninstall")));
+    assert!(!adb
+        .commands
+        .iter()
+        .any(|cmd| cmd.starts_with("cmd role add-role-holder")));
+}
+
+#[test]
+fn restore_home_recovers_black_screen_by_enabling_stock_launcher() {
+    let stock_enabled = Rc::new(RefCell::new(false));
+    let state = Rc::clone(&stock_enabled);
+    let mut adb = FakeAdb::new(move |command| match command {
+        cmd if cmd == HOME_QUERY => {
+            if *state.borrow() {
+                home_output(&[
+                    "com.android.tv.settings/.system.FallbackHome",
+                    "com.google.android.tvlauncher/.MainActivity",
+                ])
+            } else {
+                home_output(&["com.android.tv.settings/.system.FallbackHome"])
+            }
+        }
+        "pm path com.spocky.projengmenu" => String::new(),
+        "pm path com.google.android.tvlauncher" => {
+            "package:/data/app/tvlauncher/base.apk".to_string()
+        }
+        "pm enable --user 0 com.google.android.tvlauncher" => {
+            *state.borrow_mut() = true;
+            "Package com.google.android.tvlauncher new state: enabled".to_string()
+        }
+        "cmd role add-role-holder --user 0 android.app.role.HOME com.google.android.tvlauncher" => {
+            String::new()
+        }
+        "cmd package set-home-activity --user 0 com.google.android.tvlauncher/.MainActivity" => {
+            "Success".to_string()
+        }
+        "cmd shortcut get-default-launcher" => {
+            if *state.borrow() {
+                "Launcher: ComponentInfo{com.google.android.tvlauncher/com.google.android.tvlauncher.MainActivity}".to_string()
+            } else {
+                "Launcher: ComponentInfo{com.android.tv.settings/com.android.tv.settings.system.FallbackHome}".to_string()
+            }
+        }
+        cmd if cmd == RESOLVE_HOME => {
+            if *state.borrow() {
+                "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.google.android.tvlauncher/.MainActivity".to_string()
+            } else {
+                "priority=-1000 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.android.tv.settings/.system.FallbackHome".to_string()
+            }
+        }
+        _ => String::new(),
+    });
+    let mut logs = Vec::new();
+    let report = restore_home(&mut adb, &mut |line| logs.push(line.to_string()))
+        .expect("restore should work");
+    assert_eq!(report.fallback_package, "com.google.android.tvlauncher");
+    assert_eq!(
+        report.enabled_package.as_deref(),
+        Some("com.google.android.tvlauncher")
+    );
+    let enable_pos = adb
+        .commands
+        .iter()
+        .position(|cmd| cmd == "pm enable --user 0 com.google.android.tvlauncher")
+        .expect("stock launcher enabled");
+    let set_pos = adb
+        .commands
+        .iter()
+        .position(|cmd| cmd == "cmd package set-home-activity --user 0 com.google.android.tvlauncher/.MainActivity")
+        .expect("stock launcher selected");
+    assert!(enable_pos < set_pos);
+    assert!(logs
+        .iter()
+        .any(|line| line.contains("pm enable com.google.android.tvlauncher")));
+}
+
+#[test]
+fn install_enables_a_backup_home_before_setting_lunar_as_home() {
+    let stock_enabled = Rc::new(RefCell::new(false));
+    let state = Rc::clone(&stock_enabled);
+    let mut adb = FakeAdb::new(move |command| match command {
+        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "dumpsys package dev.lunar.launcher" => {
+            "Packages:\n  Package [dev.lunar.launcher]\n    versionName=1.2.3\n".to_string()
+        }
+        cmd if cmd == HOME_QUERY => {
+            if *state.borrow() {
+                home_output(&[
+                    "com.android.tv.settings/.system.FallbackHome",
+                    "com.google.android.tvlauncher/.MainActivity",
+                ])
+            } else {
+                home_output(&["com.android.tv.settings/.system.FallbackHome"])
+            }
+        }
+        "pm path com.spocky.projengmenu" => String::new(),
+        "pm path com.google.android.tvlauncher" => {
+            "package:/data/app/tvlauncher/base.apk".to_string()
+        }
+        "pm enable --user 0 com.google.android.tvlauncher" => {
+            *state.borrow_mut() = true;
+            "Package com.google.android.tvlauncher new state: enabled".to_string()
+        }
+        "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity" => {
+            "Success".to_string()
+        }
+        "cmd shortcut get-default-launcher" => {
+            "Launcher: ComponentInfo{dev.lunar.launcher/dev.lunar.launcher.MainActivity}".to_string()
+        }
+        cmd if cmd == RESOLVE_HOME => {
+            "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ndev.lunar.launcher/.MainActivity".to_string()
+        }
+        "settings get secure default_input_method" => {
+            "dev.lunar.keyboard/.LunarImeService".to_string()
+        }
+        "am start -n dev.lunar.launcher/.MainActivity" => "Starting".to_string(),
+        _ => String::new(),
+    });
+    let launcher = launcher_apk();
+    let keyboard = keyboard_apk();
+    let (result, _, logs) = run_install(
+        &mut adb,
+        &launcher,
+        Some(&keyboard),
+        InstallOptions::default(),
+    );
+    let report = result.expect("install succeeds");
+    assert!(report.warnings.is_empty(), "unexpected warnings: {:?}", report.warnings);
+    assert!(logs
+        .iter()
+        .any(|line| line.contains("Enabled backup Home launcher Android TV Home")));
+    let enable_pos = adb
+        .commands
+        .iter()
+        .position(|cmd| cmd == "pm enable --user 0 com.google.android.tvlauncher")
+        .expect("backup launcher enabled");
+    let set_lunar_pos = adb
+        .commands
+        .iter()
+        .position(|cmd| cmd == "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity")
+        .expect("lunar set home");
+    assert!(enable_pos < set_lunar_pos);
 }
 
 #[test]

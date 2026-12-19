@@ -37,7 +37,13 @@ Each APK is verified against its published SHA-256 when available, then:
 - grant `READ_TV_LISTINGS` to `dev.lunar.launcher` and `RECORD_AUDIO` to `dev.lunar.keyboard`
 - optionally set Home (`set-home-activity --user 0`, role-holder fallback, verified via default launcher / resolved HOME activity)
 - enable and set Lunar Keyboard (`ime enable` / `ime set` `dev.lunar.keyboard/.LunarImeService`)
+- ensure a backup Home launcher stays enabled before selecting Lunar as Home
 - launch Lunar Launcher, clean up temp APKs, refresh version, report any finishing warnings
+
+On the **Connect** step after connecting, you can also:
+
+- **Uninstall Lunar Launcher** (with confirmation): enables and selects a backup Home launcher (Projectivy or Android TV Home) first, verifies Home switched, and only then removes Lunar Launcher. If no backup Home launcher is available it refuses to uninstall so the box keeps working.
+- **Restore Home launcher** (when Lunar isn't installed): enables and selects an installed backup launcher over ADB to recover a box stuck on Android's blank `FallbackHome` screen.
 
 If no release is published yet or GitHub is unreachable, the app clearly says so and accepts a local launcher `.apk` path (text field, drag-and-drop, or pass it as the first CLI argument, or set `LUNAR_APK_PATH`). A local Lunar Keyboard APK can be supplied with `LUNAR_KEYBOARD_APK_PATH`.
 
@@ -78,7 +84,7 @@ installer/
     key.rs                    RSA 2048 key gen/load (PKCS#8/PEM), Android pubkey blob, token signing
     network.rs                target parsing, interface/subnet scan, port probe
     release.rs                parameterized GitHub release lookup for launcher + keyboard, download, SHA-256, cache, local APK check
-    install.rs                device info + install pipeline (stage/log callbacks)
+    install.rs                device info + install, safe Home restore and uninstall pipelines
     util.rs                   formatting, timestamps, platform label
   tests/
     adb_tcp.rs                fake ADB daemon: auth signature→pubkey, shell, refusal/cancel/reject
@@ -120,7 +126,7 @@ It stores `adbkey.pk8` (the generated 2048-bit RSA debugging key; an existing PE
 `cargo test` runs the unit and integration suites:
 
 - **ADB protocol** (`tests/adb_tcp.rs`, `src/key.rs`): packet framing; AUTH token → RSA signature → public key flow against a fake daemon; shell stream OPEN/OKAY/WRTE/CLSE; direct-CNXN no-auth path; refused/cancelled/rejected errors; key generation, persistence, PEM loading, Android public-key blob layout, and RSA signature verification.
-- **Install pipeline** (`tests/install.rs`): happy path with Lunar Launcher + Lunar Keyboard, missing keyboard rejection, push bytes/mode/paths, cleanup, signature-mismatch message, Home warning continuation, keyboard failure warning continuation, running-instance launch detection, skipped options, device prop/dumpsys parsing.
+- **Install pipeline** (`tests/install.rs`): happy path with Lunar Launcher + Lunar Keyboard, missing keyboard rejection, push bytes/mode/paths, cleanup, signature-mismatch message, Home warning continuation, keyboard failure warning continuation, running-instance launch detection, skipped options, device prop/dumpsys parsing, backup-Home enablement, safe Home restore, and uninstall ordering/refusal without a fallback launcher.
 - **Network** (`tests/network.rs`): IPv4/IPv6/host:port parsing, /24 scan candidate generation, small subnet handling, port probing against local sockets, explicit local scan.
 - **Release** (`src/release.rs`): asset selection, digest parsing, distinct launcher/keyboard cache names, local HTTP download with progress, SHA-256 check, cache reuse/corruption, local APK validation.
 
