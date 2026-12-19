@@ -57,7 +57,7 @@ Lunar Launcher is designed first-class for both **Shield D-pad** AND Vincent's L
   export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
   ```
 - **Versioning & Signing:**
-  - Pass `-PversionName=1.2.3 -PversionCode=42` to override defaults (`"1.0.0"` / `1`).
+  - Pass `-PversionName=1.2.3 -PversionCode=42` to override defaults (`"0.1"` / `1`).
   - Release signing reads `LUNAR_KEYSTORE_PATH`, `LUNAR_KEYSTORE_PASSWORD`, `LUNAR_KEY_ALIAS`, `LUNAR_KEY_PASSWORD`; when `LUNAR_KEYSTORE_PATH` is unset it falls back to the local debug keystore for frictionless `adb install -r`.
 - **One-Command Build & Deploy:**
   ```bash
