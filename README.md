@@ -60,7 +60,7 @@ It connects over Network ADB, fetches the latest **Lunar Launcher** release, opt
 
 Sideload the standalone launcher APK (`lunar-launcher.apk` — launcher only, does not bundle Lunar Keyboard or Lunar Link) directly via **AFTVnews Downloader**, a USB drive, or Send Files to TV:
 
-- **AFTVnews Downloader Code:** `TBD`
+- **AFTVnews Downloader Code:** `7985478`
 - **Direct URL:** `https://github.com/spaceXrace/lunar-android/releases/latest/download/lunar-launcher.apk`
 
 The **Native Content Suggestions** permission (`TV Listings`) can be granted directly inside Lunar Launcher with a single tap (no ADB needed), and an optional Home-button override is available via Android Accessibility settings.
