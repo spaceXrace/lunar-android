@@ -73,8 +73,6 @@ jobs:
 
       - name: Collect APK
         shell: bash
-        env:
-          VER: ${{ steps.version.outputs.version }}
         run: |
           APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*unsigned*' | head -n 1)"
           if [ -z "$APK" ]; then
@@ -86,13 +84,13 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          cp "$APK" "dist/lunar-launcher-${VER}.apk"
+          cp "$APK" dist/lunar-launcher.apk
           ls -la dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: lunar-launcher-${{ steps.version.outputs.version }}
-          path: dist/lunar-launcher-${{ steps.version.outputs.version }}.apk
+          name: lunar-launcher
+          path: dist/lunar-launcher.apk
           if-no-files-found: error
 
   desktop-installer:

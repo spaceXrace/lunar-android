@@ -17,7 +17,7 @@ Download the asset matching your computer from the GitHub release:
 |---|---|---|
 | Windows | `Lunar-Installer-<ver>-windows-x64.exe` or `.zip` | Run the `.exe` directly, or unzip and run `Lunar Installer.exe` (single file, statically linked CRT) |
 | macOS | `Lunar-Installer-<ver>-macos-x64.dmg` / `-arm64.dmg` or `.zip` | Open the `.dmg` and drag `Lunar Installer.app` to Applications, or unzip the `.zip` |
-| Linux | `Lunar-Installer-<ver>-linux-x86_64.AppImage`, `.tar.gz`, or `.deb` | Run the AppImage directly (`chmod +x`), extract and run `./lunar-installer`, or `sudo apt install ./Lunar-Installer-...deb` |
+| Linux | `Lunar-Installer-<ver>-linux-x86_64.AppImage` or `.tar.gz` | Run the AppImage directly (`chmod +x`), or extract and run `./lunar-installer` |
 
 On the Android box (with its remote):
 
@@ -64,7 +64,7 @@ installer/
     icon.png / icon.ico       window/app icon
     geist_*.ttf, hack_mono.ttf  subsetted embedded fonts
   packaging/
-    linux-package.sh          tar.gz + .deb + AppImage
+    linux-package.sh          tar.gz + AppImage
     linux-appimage.sh         single-file AppImage bundle
     macos-bundle.sh           .app bundle + .dmg + zip (icns, Info.plist, ad-hoc sign)
     dev.lunar.installer.desktop
@@ -140,9 +140,9 @@ cargo test --test live -- --nocapture
 
 `.github/workflows/release.yml` is the unified release workflow (rock + repo + desktop installer). It runs on pushed `v*` tags and manual dispatch:
 
-- **Android APK (`android-apk`):** JDK 21, decodes optional signing keystore secret, runs `./gradlew :app:assembleRelease -PversionName="$VER"`, uploads `lunar-launcher-${VER}.apk`.
+- **Android APK (`android-apk`):** JDK 21, decodes optional signing keystore secret, runs `./gradlew :app:assembleRelease -PversionName="$VER"`, uploads the stable `lunar-launcher.apk` (permanent `/releases/latest/download/lunar-launcher.apk` URL).
 - **Desktop installer matrix (`desktop-installer`):** runs `cargo test` then builds and packages on each OS:
-  - **Linux (ubuntu-22.04):** `Lunar-Installer-${VER}-linux-x86_64.tar.gz`, `.deb`, `.AppImage`
+  - **Linux (ubuntu-22.04):** `Lunar-Installer-${VER}-linux-x86_64.tar.gz`, `.AppImage`
   - **Windows:** `Lunar-Installer-${VER}-windows-x64.exe` + `.zip` (`+crt-static`)
   - **macOS:** `Lunar-Installer-${VER}-macos-{arm64,x64}.{dmg,zip}`
 - **Publish release (`publish-release`):** downloads all artifacts, generates `SHA256SUMS.txt`, and creates/updates the GitHub Release `v${VER}` with the standalone APK, all desktop installers, and checksums.
