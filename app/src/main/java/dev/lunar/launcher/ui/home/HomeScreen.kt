@@ -147,6 +147,7 @@ fun HomeScreen(
     var allAppsOpen by remember { mutableStateOf(false) }
     var allAppsWereOpen by remember { mutableStateOf(false) }
     var overlayComposed by remember { mutableStateOf(false) }
+    var overlayWarmed by remember { mutableStateOf(false) }
     val expandProgress = remember { Animatable(0f) }
     var customizeOpen by remember { mutableStateOf(false) }
     var settingsWereOpen by remember { mutableStateOf(false) }
@@ -251,6 +252,15 @@ fun HomeScreen(
         }
     }
 
+    // Warm the All Apps overlay once after cold launch settles so the very first open
+    // skips composition/layout and animates immediately on the GPU.
+    LaunchedEffect(apps.isNotEmpty()) {
+        if (apps.isNotEmpty() && !overlayWarmed) {
+            delay(350)
+            overlayWarmed = true
+        }
+    }
+
     LaunchedEffect(allAppsOpen) {
         if (allAppsOpen) {
             allAppsWereOpen = true
@@ -276,6 +286,15 @@ fun HomeScreen(
                 )
             }
             overlayComposed = false
+        }
+    }
+
+    // Warm the All Apps overlay once after cold launch settles so the very first open
+    // skips composition/layout and animates immediately on the GPU.
+    LaunchedEffect(apps.isNotEmpty()) {
+        if (apps.isNotEmpty() && !overlayWarmed) {
+            delay(350)
+            overlayWarmed = true
         }
     }
 
@@ -650,8 +669,8 @@ fun HomeScreen(
                 }
             }
 
-            // TV apps grid overlay
-            if (allAppsOpen || overlayComposed) {
+            // TV apps grid overlay (kept warm after initial settle for instant open/close)
+            if (allAppsOpen || overlayComposed || overlayWarmed) {
                 AllAppsOverlay(
                     apps = tvAppsOrdered,
                     reorderActive = reorder.activeReorderPkg != null,
@@ -675,10 +694,11 @@ fun HomeScreen(
                     },
                     topInset = overlayTopInset,
                     transitionProgress = { expandProgress.value },
+                    interactive = allAppsOpen,
                     modifier = Modifier
                         .fillMaxSize()
                         .focusProperties {
-                            if (!allAppsOpen && overlayComposed) {
+                            if (!allAppsOpen) {
                                 canFocus = false
                                 left = FocusRequester.Cancel
                                 right = FocusRequester.Cancel

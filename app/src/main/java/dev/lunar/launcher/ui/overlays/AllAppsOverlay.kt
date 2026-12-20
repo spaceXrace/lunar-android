@@ -29,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +69,7 @@ import dev.lunar.launcher.ui.glass.lunarWheelScroll
 import dev.lunar.launcher.ui.home.DockGeometry
 import dev.lunar.launcher.ui.home.requestFocusWithRetry
 import dev.lunar.launcher.ui.motion.LunarSpring
+import dev.lunar.launcher.ui.motion.TileMotionState
 import dev.lunar.launcher.ui.motion.gridDestination
 import dev.lunar.launcher.ui.motion.lunarNowSec
 import dev.lunar.launcher.ui.motion.rememberFrameTimeSec
@@ -103,17 +103,40 @@ fun AllAppsOverlay(
     modifier: Modifier = Modifier,
     topInset: Dp = DockGeometry.dockEstimatedHeight(false) + DockGeometry.TOP_DOCK_MARGIN + 2.dp,
     transitionProgress: () -> Float = { 1f },
+    interactive: Boolean = true,
 ) {
     val pointerGuard = LocalPointerGuard.current
     val focusTravel = LocalFocusTravel.current
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
-    apps.forEach { app ->
-        requesters.getOrPut(app.packageName) { FocusRequester() }
+    val motionStates = remember { mutableMapOf<String, TileMotionState>() }
+    val enterSprings = remember { mutableMapOf<String, LunarSpring>() }
+    val gridMotionWake = remember { mutableIntStateOf(0) }
+    val gridFrameTimeSec = rememberFrameTimeSec {
+        gridMotionWake.intValue
+        val nowSec = lunarNowSec()
+        var busy = false
+        for (s in motionStates.values) {
+            if (s.isBusy(nowSec)) {
+                busy = true
+                break
+            }
+        }
+        if (!busy) {
+            for (s in enterSprings.values) {
+                if (s.isBusy(nowSec)) {
+                    busy = true
+                    break
+                }
+            }
+        }
+        busy
     }
+    val wakeGridMotion: () -> Unit = remember { { gridMotionWake.intValue++ } }
     val latestApps = rememberUpdatedState(apps)
     val latestOnDismissToDock = rememberUpdatedState(onDismissToDock)
+    val latestInteractive = rememberUpdatedState(interactive)
     var focusedIndex by remember { mutableIntStateOf(0) }
     val prevDrawerPackages = remember {
         apps.mapTo(HashSet()) { it.packageName }
@@ -122,16 +145,14 @@ fun AllAppsOverlay(
     val gridCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val topUpAccum = remember { floatArrayOf(0f) }
 
-    // Track the drawer's current members in a plain non-snapshot set after each composition.
-    SideEffect {
-        prevDrawerPackages.clear()
-        apps.mapTo(prevDrawerPackages) { it.packageName }
-    }
-
     LaunchedEffect(apps) {
         val valid = apps.mapTo(HashSet()) { it.packageName }
+        prevDrawerPackages.clear()
+        prevDrawerPackages.addAll(valid)
         requesters.keys.retainAll(valid)
         slotCoords.keys.retainAll(valid)
+        motionStates.keys.retainAll(valid)
+        enterSprings.keys.retainAll(valid)
         focusedIndex = if (apps.isEmpty()) 0 else focusedIndex.coerceIn(0, apps.lastIndex)
     }
     DisposableEffect(Unit) {
@@ -139,6 +160,8 @@ fun AllAppsOverlay(
             focusJobRef[0]?.cancel()
             requesters.clear()
             slotCoords.clear()
+            motionStates.clear()
+            enterSprings.clear()
         }
     }
 
@@ -189,7 +212,7 @@ fun AllAppsOverlay(
                         tween(durationMillis = if (isRepeat) 100 else 180),
                     )
                 }
-            } else {
+            } else if (targetFirstRow > 0) {
                 gridState.animateScrollToItem(targetFirstIndex)
             }
         }
@@ -212,9 +235,6 @@ fun AllAppsOverlay(
 
     // Keep focus locked on the held package after any reorder or cross-container move.
     LaunchedEffect(reorderActive, heldPackage, apps) {
-        val valid = apps.mapTo(HashSet()) { it.packageName }
-        slotCoords.keys.retainAll(valid)
-        requesters.keys.retainAll(valid)
         if (reorderActive && heldPackage != null && !isDragging) {
             val idx = apps.indexOfFirst { it.packageName == heldPackage }
             if (idx >= 0) {
@@ -242,6 +262,7 @@ fun AllAppsOverlay(
         modifier = modifier
             .fillMaxSize()
             .onPreviewKeyEvent { event ->
+                if (!latestInteractive.value) return@onPreviewKeyEvent false
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val list = latestApps.value
                 if (list.isEmpty()) return@onPreviewKeyEvent false
@@ -353,52 +374,59 @@ fun AllAppsOverlay(
                             gridCoordsRef[0] = coords
                             onGridPositioned?.invoke(coords)
                         }
-                        .pointerInput(gridState, pointerGuard) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (event.type == PointerEventType.Scroll &&
-                                        !event.changes.all { it.isConsumed }
-                                    ) {
-                                        var deltaY = 0f
-                                        for (c in event.changes) {
-                                            if (!c.isConsumed) deltaY += c.scrollDelta.y
-                                        }
-                                        if (deltaY < -0.01f &&
-                                            !gridState.canScrollBackward &&
-                                            gridState.firstVisibleItemIndex == 0
-                                        ) {
-                                            event.changes.forEach { it.consume() }
-                                            topUpAccum[0] += -deltaY
-                                            if (topUpAccum[0] >= TOP_WHEEL_DISMISS_DELTA) {
-                                                topUpAccum[0] = 0f
-                                                val coords = gridCoordsRef[0]
-                                                val change = event.changes.firstOrNull()
-                                                val rootPos = if (
-                                                    coords != null &&
-                                                    coords.isAttached &&
-                                                    change != null
+                        .then(
+                            if (interactive) {
+                                Modifier
+                                    .pointerInput(gridState, pointerGuard) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                if (event.type == PointerEventType.Scroll &&
+                                                    !event.changes.all { it.isConsumed }
                                                 ) {
-                                                    coords.localToRoot(change.position)
-                                                } else {
-                                                    change?.position ?: Offset.Zero
+                                                    var deltaY = 0f
+                                                    for (c in event.changes) {
+                                                        if (!c.isConsumed) deltaY += c.scrollDelta.y
+                                                    }
+                                                    if (deltaY < -0.01f &&
+                                                        !gridState.canScrollBackward &&
+                                                        gridState.firstVisibleItemIndex == 0
+                                                    ) {
+                                                        event.changes.forEach { it.consume() }
+                                                        topUpAccum[0] += -deltaY
+                                                        if (topUpAccum[0] >= TOP_WHEEL_DISMISS_DELTA) {
+                                                            topUpAccum[0] = 0f
+                                                            val coords = gridCoordsRef[0]
+                                                            val change = event.changes.firstOrNull()
+                                                            val rootPos = if (
+                                                                coords != null &&
+                                                                coords.isAttached &&
+                                                                change != null
+                                                            ) {
+                                                                coords.localToRoot(change.position)
+                                                            } else {
+                                                                change?.position ?: Offset.Zero
+                                                            }
+                                                            pointerGuard.notifyScroll(rootPos)
+                                                            latestOnDismissToDock.value(-1)
+                                                        }
+                                                    } else if (deltaY > 0.01f) {
+                                                        topUpAccum[0] = 0f
+                                                    }
                                                 }
-                                                pointerGuard.notifyScroll(rootPos)
-                                                latestOnDismissToDock.value(-1)
                                             }
-                                        } else if (deltaY > 0.01f) {
-                                            topUpAccum[0] = 0f
                                         }
                                     }
-                                }
-                            }
-                        }
-                        .lunarWheelScroll(
-                            state = gridState,
-                            orientation = Orientation.Vertical,
-                            pointerGuard = pointerGuard,
-                            consumeOnlyIfCanScroll = true,
-                            stepDp = 96.dp,
+                                    .lunarWheelScroll(
+                                        state = gridState,
+                                        orientation = Orientation.Vertical,
+                                        pointerGuard = pointerGuard,
+                                        consumeOnlyIfCanScroll = true,
+                                        stepDp = 96.dp,
+                                    )
+                            } else {
+                                Modifier
+                            },
                         ),
                     contentPadding = PaddingValues(
                         start = DockGeometry.GRID_HORIZONTAL_PADDING,
@@ -427,21 +455,19 @@ fun AllAppsOverlay(
                             animationSpec = tween(durationMillis = 160),
                             label = "drawerTileAlpha",
                         )
-                        val enterSpring = remember {
-                            val isNewArrival = reorderActive && pkg !in prevDrawerPackages
-                            LunarSpring.still(if (isNewArrival) 0f else 1f).also { s ->
-                                if (isNewArrival) {
+                        val tileMotion = remember(pkg) {
+                            motionStates.getOrPut(pkg) { TileMotionState() }
+                        }
+                        val enterSpring = remember(pkg) {
+                            if (reorderActive && pkg !in prevDrawerPackages) {
+                                LunarSpring.still(0f).also { s ->
                                     s.to(target = 1f, ms = 440f, bounce = 0.28f, nowSec = lunarNowSec())
+                                    enterSprings[pkg] = s
+                                    gridMotionWake.intValue++
                                 }
+                            } else {
+                                null
                             }
-                        }
-                        val enterWake = remember { mutableIntStateOf(0) }
-                        val enterTimeSec = rememberFrameTimeSec {
-                            enterWake.intValue
-                            enterSpring.isBusy(lunarNowSec())
-                        }
-                        LaunchedEffect(Unit) {
-                            if (enterSpring.isBusy(lunarNowSec())) enterWake.intValue++
                         }
                         Box(
                             modifier = Modifier
@@ -461,9 +487,12 @@ fun AllAppsOverlay(
                                 modifier = Modifier
                                     .width(tileWidth)
                                     .graphicsLayer {
-                                        enterWake.intValue
-                                        val nowSec = max(enterTimeSec.value, lunarNowSec())
-                                        val enterT = enterSpring.value(nowSec)
+                                        val enterT = if (enterSpring != null) {
+                                            val nowSec = max(gridFrameTimeSec.value, lunarNowSec())
+                                            enterSpring.value(nowSec)
+                                        } else {
+                                            1f
+                                        }
                                         val enterScale = 0.88f + 0.12f * enterT
                                         translationY = -(1f - enterT) * 28.dp.toPx()
                                         scaleX = heldScale * enterScale
@@ -492,6 +521,9 @@ fun AllAppsOverlay(
                                     },
                                     focusScale = 1.11f,
                                     tileWidthOverride = tileWidth,
+                                    motionState = tileMotion,
+                                    frameTimeSec = gridFrameTimeSec,
+                                    onMotionWake = wakeGridMotion,
                                     focusProperties = {
                                         if (reorderActive) {
                                             val isHeldTile = heldPackage == pkg

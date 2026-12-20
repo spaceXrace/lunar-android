@@ -184,4 +184,21 @@ internal object GlassImages {
             }
         }
     }
+
+    /**
+     * Pre-renders the shared spotlight textures and the standard dock/drawer tile shadow
+     * off the main thread so the first frame of the All Apps tray never stalls in drawWithCache.
+     */
+    fun preload(density: Float) {
+        val safeDensity = if (density > 0f) density else 2f
+        spotlight()
+        coolSpotlight()
+        val tileW = (124f * safeDensity).roundToInt()
+        val tileH = (74.4f * safeDensity).roundToInt()
+        val tileCorner = 17f * safeDensity
+        val tileBlur = 14f * safeDensity
+        softShadow(tileW, tileH, tileCorner, tileBlur)
+        // Standard AppTile 5:3 medium height (76dp) used on Home dock/rows.
+        softShadow((126f * safeDensity).roundToInt(), (76f * safeDensity).roundToInt(), tileCorner, tileBlur)
+    }
 }

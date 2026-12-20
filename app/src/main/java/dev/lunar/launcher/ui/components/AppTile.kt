@@ -55,6 +55,23 @@ private val TileLabelStyle = TextStyle(
     letterSpacing = 0.1.sp,
 )
 
+private val DefaultTileShape = RoundedCornerShape(17.dp)
+
+private val BannerShadeBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.Transparent,
+        Color.Black.copy(alpha = 0.16f),
+    ),
+)
+
+private val PlaceholderOverlayBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.14f),
+        Color.Transparent,
+        Color.Black.copy(alpha = 0.26f),
+    ),
+)
+
 @Composable
 fun AppTile(
     app: AppEntry,
@@ -106,7 +123,7 @@ fun AppTile(
     val bannerImage = app.bannerBitmap
     val iconImage = app.iconBitmap
 
-    val cardShape = RoundedCornerShape(radius)
+    val cardShape = if (radius == 17.dp) DefaultTileShape else remember(radius) { RoundedCornerShape(radius) }
     val backgroundBrush = remember(app.accentColor) {
         Brush.linearGradient(
             colors = listOf(
@@ -115,23 +132,8 @@ fun AppTile(
             ),
         )
     }
-    val bannerShadeBrush = remember {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.Transparent,
-                Color.Black.copy(alpha = 0.16f),
-            ),
-        )
-    }
-    val placeholderOverlayBrush = remember {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.14f),
-                Color.Transparent,
-                Color.Black.copy(alpha = 0.26f),
-            ),
-        )
-    }
+    val bannerShadeBrush = BannerShadeBrush
+    val placeholderOverlayBrush = PlaceholderOverlayBrush
 
     val latestOnMotionWake = rememberUpdatedState(onMotionWake)
     val motion: TileMotionState
