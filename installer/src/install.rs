@@ -360,7 +360,7 @@ pub fn restore_home<T: AdbTransport + ?Sized>(
             }
             None => {
                 return Err(InstallFailure {
-                    message: "No backup Home launcher is available. Enable Android TV Home (or another launcher) in Settings → Apps on the Android box first.".to_string(),
+                    message: "No backup Home launcher is available. Enable Android TV Home (or another launcher) in Settings → Apps on your TV box first.".to_string(),
                     output: None,
                 })
             }
@@ -418,7 +418,7 @@ pub fn restore_home<T: AdbTransport + ?Sized>(
         }
         return Err(InstallFailure {
             message: format!(
-                "Couldn't switch Home to {fallback_name}. Enable it in Android Settings → Apps on the Android box, then try again."
+                "Couldn't switch Home to {fallback_name}. Enable it in Settings → Apps on your TV box, then try again."
             ),
             output: if detail.is_empty() { None } else { Some(detail) },
         });
@@ -460,7 +460,7 @@ pub fn uninstall_lunar<T: AdbTransport + ?Sized>(
         Err(error) => {
             return Err(InstallFailure {
                 message: format!(
-                    "Couldn't uninstall Lunar Launcher ({error}). Home was already switched to {} so the Android box stays usable.",
+                    "Couldn't uninstall Lunar Launcher ({error}). Home is already switched to {} so your TV stays usable.",
                     launcher_display_name(&home.fallback_package)
                 ),
                 output: None,
@@ -474,7 +474,7 @@ pub fn uninstall_lunar<T: AdbTransport + ?Sized>(
     if !succeeded {
         return Err(InstallFailure {
             message: format!(
-                "Couldn't uninstall Lunar Launcher. Home was already switched to {} so the Android box stays usable.",
+                "Couldn't uninstall Lunar Launcher. Home is already switched to {} so your TV stays usable.",
                 launcher_display_name(&home.fallback_package)
             ),
             output: if trimmed.is_empty() {
@@ -490,7 +490,7 @@ pub fn uninstall_lunar<T: AdbTransport + ?Sized>(
     let mut warnings = Vec::new();
     if !resolved.trim().is_empty() && !resolved.contains(&home.fallback_package) {
         warnings.push(format!(
-            "Lunar Launcher was uninstalled, but Android didn't confirm {} as Home. Press Home on the remote; if needed, pick {} in Settings → Apps → Default apps.",
+            "Lunar Launcher was uninstalled, but Android didn't confirm {} as Home. Press Home on your remote; if needed, choose {} in Settings → Apps → Default apps.",
             launcher_display_name(&home.fallback_package),
             launcher_display_name(&home.fallback_package)
         ));
@@ -626,15 +626,15 @@ pub fn describe_install_failure(output: &str) -> String {
         }
     });
     match code.as_deref() {
-        Some("INSTALL_FAILED_UPDATE_INCOMPATIBLE") => "An existing Lunar Launcher is installed with a different signature. Uninstall it on the Android box first (Settings → Apps → Lunar Launcher → Uninstall), then install again.".to_string(),
-        Some("INSTALL_FAILED_VERSION_DOWNGRADE") => "A newer version of Lunar Launcher is already installed. Uninstall it first if you want to go back to this build.".to_string(),
-        Some("INSTALL_FAILED_INSUFFICIENT_STORAGE") => "The Android box doesn't have enough free storage for Lunar Launcher.".to_string(),
-        Some("INSTALL_FAILED_USER_RESTRICTED") => "The Android box blocked the install. Allow installs from unknown sources (or turn off Play Protect verification) on the box, then try again.".to_string(),
-        Some("INSTALL_FAILED_INVALID_APK") => "The APK is invalid or incomplete. Download or choose it again.".to_string(),
-        Some("INSTALL_FAILED_OLDER_SDK") => "This APK requires a newer Android version than the Android box runs.".to_string(),
-        Some("INSTALL_FAILED_NO_MATCHING_ABIS") => "This APK doesn't include binaries for the Android box's processor.".to_string(),
-        Some(code) => format!("The Android box refused to install the APK ({code})."),
-        None => "The Android box refused to install the APK.".to_string(),
+        Some("INSTALL_FAILED_UPDATE_INCOMPATIBLE") => "An existing Lunar Launcher has a different signature. Uninstall it on your TV box first (Settings → Apps → Lunar Launcher → Uninstall), then install again.".to_string(),
+        Some("INSTALL_FAILED_VERSION_DOWNGRADE") => "A newer version of Lunar Launcher is already installed. Uninstall it on your TV box first if you want to install this older build.".to_string(),
+        Some("INSTALL_FAILED_INSUFFICIENT_STORAGE") => "Not enough free storage on your TV box. Free up some space and try again.".to_string(),
+        Some("INSTALL_FAILED_USER_RESTRICTED") => "Your TV box blocked the install. Allow installs from unknown sources (or turn off Play Protect verification), then try again.".to_string(),
+        Some("INSTALL_FAILED_INVALID_APK") => "This APK looks invalid or incomplete. Download it again or choose a different file.".to_string(),
+        Some("INSTALL_FAILED_OLDER_SDK") => "This APK requires a newer version of Android than your TV box runs.".to_string(),
+        Some("INSTALL_FAILED_NO_MATCHING_ABIS") => "This APK doesn't match your TV box's processor architecture.".to_string(),
+        Some(code) => format!("Your TV box refused to install the APK ({code})."),
+        None => "Your TV box refused to install the APK.".to_string(),
     }
 }
 
@@ -676,7 +676,7 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
             Some(bytes) if !bytes.is_empty() => {}
             _ => {
                 return Err(InstallFailure {
-                    message: "The Lunar Keyboard APK is missing. Uncheck the keyboard option or provide the keyboard APK.".to_string(),
+                    message: "The Lunar Keyboard APK is missing. Turn off the Lunar Keyboard option or provide a local keyboard APK.".to_string(),
                     output: None,
                 });
             }
@@ -850,7 +850,7 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
         let mut first_output: Option<String> = None;
 
         if !ensure_backup_home_for_install(adb, on_log) {
-            warnings.push("Lunar Launcher will become Home, but no backup Home launcher is enabled. Enable Android TV Home in Settings → Apps so uninstalling Lunar Launcher can't leave a blank screen.".to_string());
+            warnings.push("No backup Home launcher is enabled. Enable Android TV Home in Settings → Apps so uninstalling Lunar Launcher can't leave a blank screen.".to_string());
         }
 
         let set_activity = format!("cmd package set-home-activity --user 0 {HOME_ACTIVITY}");
@@ -941,11 +941,11 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
                 })),
             );
         } else {
-            let warning = "Lunar Launcher was installed, but it couldn't be set as Home automatically. On the Android box, open Settings → Apps → Default apps (or press Home) and choose Lunar Launcher.".to_string();
+            let warning = "Lunar Launcher was installed, but it couldn't be set as Home automatically. On your TV box, open Settings → Apps → Default apps (or press Home) and choose Lunar Launcher.".to_string();
             warnings.push(warning);
             on_stage(
                 InstallStageId::Home,
-                StageUpdate::warning(Some("Set it on the box".to_string())),
+                StageUpdate::warning(Some("Set on TV box".to_string())),
             );
         }
     }
@@ -981,13 +981,13 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
         }
 
         if !installed {
-            let warning = "Lunar Launcher was installed, but Lunar Keyboard couldn't be installed. Install Lunar Keyboard separately and enable it in Settings → Device Preferences → Keyboard.".to_string();
+            let warning = "Lunar Launcher was installed, but Lunar Keyboard couldn't be installed. Install it separately and enable it in Settings → Device Preferences → Keyboard.".to_string();
             warnings.push(warning);
             report.keyboard.ok = false;
             report.keyboard.detail = Some("Lunar Keyboard wasn't installed".to_string());
             on_stage(
                 InstallStageId::Keyboard,
-                StageUpdate::warning(Some("Install it on the box".to_string())),
+                StageUpdate::warning(Some("Install on TV box".to_string())),
             );
         } else {
             for permission in KEYBOARD_PERMISSIONS {
@@ -1009,13 +1009,13 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
             }
             match adb.shell(&format!("ime set {IME_ID}")) {
                 Err(error) => {
-                    let warning = "Lunar Launcher was installed, but enabling Lunar Keyboard failed. Choose Lunar Keyboard in the Android box's Settings → Keyboard.".to_string();
+                    let warning = "Lunar Launcher was installed, but enabling Lunar Keyboard failed. Select it in Settings → Device Preferences → Keyboard on your TV box.".to_string();
                     warnings.push(warning);
                     report.keyboard.ok = false;
                     report.keyboard.detail = Some(error.to_string());
                     on_stage(
                         InstallStageId::Keyboard,
-                        StageUpdate::warning(Some("Enable it on the box".to_string())),
+                        StageUpdate::warning(Some("Enable on TV box".to_string())),
                     );
                 }
                 Ok(set_text) => {
@@ -1043,11 +1043,11 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
                             StageUpdate::done(Some("Lunar Keyboard".to_string())),
                         );
                     } else {
-                        let warning = "Lunar Launcher was installed, but Lunar Keyboard couldn't be enabled. On the Android box, open Settings → Device Preferences → Keyboard and choose Lunar Keyboard.".to_string();
+                        let warning = "Lunar Launcher was installed, but Lunar Keyboard wasn't confirmed as active. Select it in Settings → Device Preferences → Keyboard on your TV box.".to_string();
                         warnings.push(warning);
                         on_stage(
                             InstallStageId::Keyboard,
-                            StageUpdate::warning(Some("Enable it on the box".to_string())),
+                            StageUpdate::warning(Some("Enable on TV box".to_string())),
                         );
                     }
                 }
@@ -1077,28 +1077,28 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
                     report.launch.ok = true;
                     on_stage(
                         InstallStageId::Launch,
-                        StageUpdate::done(Some("Opened on the box".to_string())),
+                        StageUpdate::done(Some("Opened on TV".to_string())),
                     );
                 } else {
                     let _ = adb.shell("input keyevent KEYCODE_HOME");
-                    let warning = "Lunar Launcher is installed, but it couldn't be opened automatically. Press Home on the remote to open it.".to_string();
+                    let warning = "Lunar Launcher is installed, but it couldn't be opened automatically. Press Home on your remote to open it.".to_string();
                     warnings.push(warning);
                     report.launch.ok = false;
                     report.launch.detail = Some(text_trimmed.to_string());
                     on_stage(
                         InstallStageId::Launch,
-                        StageUpdate::warning(Some("Press Home on the box".to_string())),
+                        StageUpdate::warning(Some("Press Home".to_string())),
                     );
                 }
             }
             Err(error) => {
-                let warning = "Lunar Launcher is installed, but it couldn't be opened automatically. Press Home on the remote to open it.".to_string();
+                let warning = "Lunar Launcher is installed, but it couldn't be opened automatically. Press Home on your remote to open it.".to_string();
                 warnings.push(warning);
                 report.launch.ok = false;
                 report.launch.detail = Some(error.to_string());
                 on_stage(
                     InstallStageId::Launch,
-                    StageUpdate::warning(Some("Press Home on the box".to_string())),
+                    StageUpdate::warning(Some("Press Home".to_string())),
                 );
             }
         }

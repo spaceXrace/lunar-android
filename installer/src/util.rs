@@ -1,4 +1,3 @@
-use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -80,38 +79,90 @@ pub fn open_url(url: &str) -> bool {
         .is_ok()
 }
 
-pub fn copy_to_clipboard(text: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    let attempts: Vec<(&str, Vec<&str>)> = {
-        let mut attempts = Vec::new();
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            attempts.push(("wl-copy", Vec::new()));
-        }
-        attempts.push(("xclip", vec!["-selection", "clipboard"]));
-        attempts.push(("xsel", vec!["--clipboard", "--input"]));
-        attempts
-    };
-    #[cfg(target_os = "macos")]
-    let attempts: Vec<(&str, Vec<&str>)> = vec![("pbcopy", Vec::new())];
-    #[cfg(target_os = "windows")]
-    let attempts: Vec<(&str, Vec<&str>)> = vec![("clip", Vec::new())];
-
-    for (program, args) in attempts {
-        let spawned = Command::new(program)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let Ok(mut child) = spawned else {
-            continue;
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        if child.wait().map(|status| status.success()).unwrap_or(false) {
-            return true;
-        }
+/// Normalize a path typed or pasted into the local APK field.
+///
+/// Strips surrounding whitespace/quotes (Windows "Copy as path" adds quotes)
+/// and decodes `file://` URIs, including percent-encoded spaces.
+pub fn normalize_path_input(input: &str) -> String {
+    let trimmed = input.trim();
+    let unquoted = strip_matching_quotes(trimmed).trim();
+    if unquoted.len() >= 7 && unquoted[..7].eq_ignore_ascii_case("file://") {
+        return decode_file_uri(unquoted);
     }
-    false
+    unquoted.to_string()
+}
+
+fn strip_matching_quotes(text: &str) -> &str {
+    match (text.as_bytes().first(), text.as_bytes().last()) {
+        (Some(b'"'), Some(b'"')) | (Some(b'\''), Some(b'\'')) if text.len() >= 2 => {
+            &text[1..text.len() - 1]
+        }
+        _ => text,
+    }
+}
+
+fn decode_file_uri(uri: &str) -> String {
+    let rest = &uri[7..];
+    let path_part = if rest.starts_with('/') {
+        rest
+    } else if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+        &rest[9..]
+    } else {
+        return percent_decode(rest);
+    };
+    let decoded = percent_decode(path_part);
+    let bytes = decoded.as_bytes();
+    // `file:///C:/...` (Windows) becomes `C:/...`.
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        decoded[1..].to_string()
+    } else {
+        decoded
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_pasted_paths_and_file_uris() {
+        assert_eq!(normalize_path_input("  \"/tmp/My App.apk\"  "), "/tmp/My App.apk");
+        assert_eq!(normalize_path_input("'C:\\Apps\\lunar.apk'"), "C:\\Apps\\lunar.apk");
+        assert_eq!(normalize_path_input("file:///tmp/My%20App.apk"), "/tmp/My App.apk");
+        assert_eq!(
+            normalize_path_input("file://localhost/tmp/other.apk"),
+            "/tmp/other.apk"
+        );
+        assert_eq!(
+            normalize_path_input("file:///C:/Users/Vincent/My%20App.apk"),
+            "C:/Users/Vincent/My App.apk"
+        );
+    }
 }

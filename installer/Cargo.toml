@@ -11,7 +11,7 @@ name = "lunar-installer"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "x11", "wayland"] }
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "glow", "x11", "wayland"] }
 png = "0.18.1"
 ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 serde = { version = "1", features = ["derive"] }

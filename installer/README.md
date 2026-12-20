@@ -15,8 +15,8 @@ Download the asset matching your computer from the GitHub release:
 
 | OS | Asset | How |
 |---|---|---|
-| Windows | `Lunar-Installer-<ver>-windows-x64.exe` or `.zip` | Run the `.exe` directly, or unzip and run `Lunar Installer.exe` (single file, statically linked CRT) |
-| macOS | `Lunar-Installer-<ver>-macos-x64.dmg` / `-arm64.dmg` or `.zip` | Open the `.dmg` and drag `Lunar Installer.app` to Applications, or unzip the `.zip` |
+| Windows | `Lunar-Installer-<ver>-windows-x64.exe` | Run the `.exe` directly (single file, statically linked CRT) |
+| macOS | `Lunar-Installer-<ver>-macos-x64.dmg` / `-arm64.dmg` | Open the `.dmg` and drag `Lunar Installer.app` to Applications |
 | Linux | `Lunar-Installer-<ver>-linux-x86_64.AppImage` or `.tar.gz` | Run the AppImage directly (`chmod +x`), or extract and run `./lunar-installer` |
 
 On the Android box (with its remote):
@@ -45,7 +45,7 @@ On the **Connect** step after connecting, you can also:
 - **Uninstall Lunar Launcher** (with confirmation): enables and selects a backup Home launcher (Projectivy or Android TV Home) first, verifies Home switched, and only then removes Lunar Launcher. If no backup Home launcher is available it refuses to uninstall so the box keeps working.
 - **Restore Home launcher** (when Lunar isn't installed): enables and selects an installed backup launcher over ADB to recover a box stuck on Android's blank `FallbackHome` screen.
 
-If no release is published yet or GitHub is unreachable, the app clearly says so and accepts a local launcher `.apk` path (text field, drag-and-drop, or pass it as the first CLI argument, or set `LUNAR_APK_PATH`). A local Lunar Keyboard APK can be supplied with `LUNAR_KEYBOARD_APK_PATH`.
+If no release is published yet or GitHub is unreachable, the app clearly says so and accepts a local launcher `.apk` path (paste or type it in the text field, pass it as the first CLI argument, or set `LUNAR_APK_PATH`). A local Lunar Keyboard APK can be supplied with `LUNAR_KEYBOARD_APK_PATH`.
 
 ## UI
 
@@ -72,7 +72,7 @@ installer/
   packaging/
     linux-package.sh          tar.gz + AppImage
     linux-appimage.sh         single-file AppImage bundle
-    macos-bundle.sh           .app bundle + .dmg + zip (icns, Info.plist, ad-hoc sign)
+    macos-bundle.sh           .app bundle + .dmg (icns, Info.plist, ad-hoc sign)
     dev.lunar.installer.desktop
   src/
     main.rs                   eframe boot, icon, Viewport/glow setup
@@ -108,7 +108,7 @@ cargo build --release        # target/release/lunar-installer
 Useful environment variables:
 
 - `LUNAR_USER_DATA_DIR=/tmp/foo` — override the data directory (key, cache, config).
-- `LUNAR_DEVICE_ADDR=192.168.3.45` — always include this host/IP in the network scan (`SHIELD_ADDR` is also accepted as a fallback).
+- `LUNAR_DEVICE_ADDR=192.168.1.42` — always include this host/IP in the network scan (`SHIELD_ADDR` is also accepted as a fallback).
 - `LUNAR_GITHUB_TOKEN=...` — optional GitHub token (Bearer auth) for higher API rate limits and private release downloads.
 - `LUNAR_APK_PATH=/path/to/lunar-launcher.apk` — preselect a local launcher APK build (a CLI `.apk` argument also works).
 - `LUNAR_KEYBOARD_APK_PATH=/path/to/lunar-keyboard.apk` — preselect a local keyboard APK instead of downloading it.
@@ -133,7 +133,7 @@ It stores `adbkey.pk8` (the generated 2048-bit RSA debugging key; an existing PE
 Opt-in live test against a real Android box (e.g. Shield) using the exact desktop transport:
 
 ```bash
-LUNAR_LIVE_ADB=1 LUNAR_DEVICE_ADDR=192.168.3.45 \
+LUNAR_LIVE_ADB=1 LUNAR_DEVICE_ADDR=192.168.1.42 \
 LUNAR_ADBKEY_PATH=/path/to/authorized-adbkey.pem \
 LUNAR_APK_PATH=../app/build/outputs/apk/release/app-release.apk \
 LUNAR_KEYBOARD_APK_PATH=/path/to/lunar-keyboard.apk \
@@ -149,8 +149,8 @@ cargo test --test live -- --nocapture
 - **Android APK (`android-apk`):** JDK 21, decodes optional signing keystore secret, runs `./gradlew :app:assembleRelease -PversionName="$VER"`, uploads the stable `lunar-launcher.apk` (permanent `/releases/latest/download/lunar-launcher.apk` URL).
 - **Desktop installer matrix (`desktop-installer`):** runs `cargo test` then builds and packages on each OS:
   - **Linux (ubuntu-22.04):** `Lunar-Installer-${VER}-linux-x86_64.tar.gz`, `.AppImage`
-  - **Windows:** `Lunar-Installer-${VER}-windows-x64.exe` + `.zip` (`+crt-static`)
-  - **macOS:** `Lunar-Installer-${VER}-macos-{arm64,x64}.{dmg,zip}`
+  - **Windows:** `Lunar-Installer-${VER}-windows-x64.exe` (`+crt-static`)
+  - **macOS:** `Lunar-Installer-${VER}-macos-{arm64,x64}.dmg`
 - **Publish release (`publish-release`):** downloads all artifacts, generates `SHA256SUMS.txt`, and creates/updates the GitHub Release `v${VER}` with the standalone APK, all desktop installers, and checksums.
 
 Release packaging uses the version from the pushed `v*` tag (`v<VER>`) or the `version` input on manual dispatch; keep `version` in `Cargo.toml` in sync. Code-signing/notarization secrets can be added later for signed Windows/macOS builds.

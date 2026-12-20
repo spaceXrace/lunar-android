@@ -22,7 +22,9 @@ use lunar_installer::install::{
 use lunar_installer::key::{default_key_name, AdbKey};
 use lunar_installer::network::{self, ScanResult};
 use lunar_installer::release::{self, LocalApkInfo, ReleaseInfo, ReleaseResult};
-use lunar_installer::util::{format_bytes, format_percent, platform_label, timestamp};
+use lunar_installer::util::{
+    format_bytes, format_percent, normalize_path_input, platform_label, timestamp,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WizardStep {
@@ -452,8 +454,9 @@ impl InstallerApp {
                     return Err(String::new());
                 }
                 let serial = format!("{}:{}", parsed.host, parsed.port);
-                let info = install::read_device_info(&mut client, &serial)
-                    .map_err(|error| format!("Connected, but couldn't read the device's info: {error}"))?;
+                let info = install::read_device_info(&mut client, &serial).map_err(|error| {
+                    format!("Connected, but couldn't read device details: {error}")
+                })?;
                 if cancel.load(Ordering::Relaxed) {
                     return Err(String::new());
                 }
@@ -523,9 +526,10 @@ impl InstallerApp {
         if self.is_working() {
             return;
         }
-        let path = self.local_apk_input.trim().to_string();
+        let path = normalize_path_input(&self.local_apk_input);
+        self.local_apk_input = path.clone();
         if path.is_empty() {
-            self.build_error = Some("Enter the path to a local .apk file, or drop one here.".to_string());
+            self.build_error = Some("Paste or enter the path to a local .apk file.".to_string());
             return;
         }
         match release::validate_local_apk(&path) {
@@ -550,20 +554,9 @@ impl InstallerApp {
         self.build_error = None;
     }
 
-    pub fn validate_and_set_local_apk(&mut self, path: &str) {
-        if self.is_working() {
-            return;
-        }
-        self.local_apk_input = path.to_string();
-        self.apply_local_apk_input();
-    }
-
-    pub fn copy_log(&mut self, _ctx: &egui::Context) {
-        if lunar_installer::util::copy_to_clipboard(&self.log.join("\n")) {
-            self.copy_feedback_until = Some(Instant::now() + Duration::from_millis(1400));
-        } else {
-            self.log("Clipboard tool not found; select the log text to copy it manually.");
-        }
+    pub fn copy_log(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(self.log.join("\n"));
+        self.copy_feedback_until = Some(Instant::now() + Duration::from_millis(1400));
     }
 
     // ---------------------------------------------------------------- install
@@ -762,7 +755,7 @@ impl InstallerApp {
                         output: None,
                     })?;
                     guard.take().ok_or_else(|| InstallFailure {
-                        message: "Connect to your Android box first.".to_string(),
+                        message: "Connect to your TV box first.".to_string(),
                         output: None,
                     })?
                 };
@@ -833,7 +826,7 @@ impl InstallerApp {
                         output: None,
                     })?;
                     guard.take().ok_or_else(|| InstallFailure {
-                        message: "Connect to your Android box first.".to_string(),
+                        message: "Connect to your TV box first.".to_string(),
                         output: None,
                     })?
                 };
@@ -855,22 +848,6 @@ impl InstallerApp {
     // ----------------------------------------------------------------- events
 
     pub fn logic(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
-        for file in dropped {
-            if self.is_working() {
-                break;
-            }
-            let path = file.path();
-            if !path.as_os_str().is_empty() {
-                let path_string = path.to_string_lossy().to_string();
-                self.validate_and_set_local_apk(&path_string);
-            } else {
-                self.build_error =
-                    Some("Couldn't read that dropped file's path. Use the local APK field instead.".to_string());
-                self.log("APK drop: couldn't read the dropped file's path.");
-            }
-            ctx.request_repaint();
-        }
         self.handle_events(ctx);
         if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(33));
@@ -986,7 +963,8 @@ impl InstallerApp {
                         } else {
                             self.release_status = ReleaseStatus::Error;
                             self.release = None;
-                            self.release_error = Some("GitHub didn't return a release.".to_string());
+                            self.release_error =
+                                Some("GitHub didn't return a release.".to_string());
                         }
                     } else {
                         self.release_status = ReleaseStatus::Error;
@@ -1171,12 +1149,12 @@ impl InstallerApp {
 
 fn stage_label(id: InstallStageId) -> &'static str {
     match id {
-        InstallStageId::Download => "Getting Lunar from GitHub",
-        InstallStageId::Push => "Sending Lunar to the Android box",
+        InstallStageId::Download => "Downloading from GitHub",
+        InstallStageId::Push => "Copying to your TV box",
         InstallStageId::Install => "Installing Lunar Launcher",
         InstallStageId::Home => "Setting Lunar Launcher as Home",
         InstallStageId::Keyboard => "Installing & enabling Lunar Keyboard",
-        InstallStageId::Launch => "Opening Lunar Launcher on the Android box",
+        InstallStageId::Launch => "Opening Lunar Launcher",
     }
 }
 
@@ -1249,26 +1227,26 @@ fn friendly_connect_error(error: AdbError, host: &str, port: u16) -> String {
     match error {
         AdbError::Cancelled => String::new(),
         AdbError::ConnectRefused(_) => format!(
-            "Nothing is listening on {host}:{port}. Check the Android box's IP address and turn Network debugging off and on again."
+            "Nothing answered on {host}:{port}. Check the IP address and try toggling Network debugging off and back on."
         ),
         AdbError::ConnectTimeout(_) | AdbError::Timeout(_) => format!(
-            "The Android box at {host} didn't answer on port {port}. Make sure Network debugging is on and the box is on the same network."
+            "Couldn't reach {host} on port {port}. Make sure Network debugging is on and both devices share the same network."
         ),
         AdbError::AuthTimeout => {
-            "The Android box didn't answer the Allow debugging prompt. Try again and choose Allow on the box with its remote.".to_string()
+            "Timed out waiting for the Allow debugging prompt. Try again and choose Allow on your TV with the remote.".to_string()
         }
         AdbError::AuthRejected => {
-            "The Android box rejected this computer's debugging key. Choose Allow on the box's debugging prompt, then try again.".to_string()
+            "Your TV box rejected this computer's debugging key. Try again and choose Allow when prompted.".to_string()
         }
         AdbError::Network(message) => {
             if message.to_lowercase().contains("resolve") {
-                format!("Couldn't find “{host}”. Check the IP address.")
+                format!("Couldn't find “{host}”. Check the IP address and try again.")
             } else {
-                format!("This computer couldn't reach {host}. Make sure the Android box and this computer are on the same home network ({message}).")
+                format!("Couldn't reach {host}. Make sure both devices are on the same home network ({message}).")
             }
         }
         AdbError::Protocol(message) => format!(
-            "The Android box closed the connection or isn't speaking ADB ({message}). Check that Network debugging is on and try again."
+            "Your TV box closed the connection or isn't speaking ADB ({message}). Confirm Network debugging is on and try again."
         ),
         AdbError::Key(message) => message,
     }

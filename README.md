@@ -50,8 +50,8 @@ Open **[Lunar UI for webOS](https://github.com/spaceXrace/lunar-webos)** → **S
 
 Download **Lunar Installer** from [GitHub Releases](https://github.com/spaceXrace/lunar-android/releases/latest) for:
 
-- **Windows:** `.exe` / `.zip`
-- **macOS (ARM64 &amp; Intel):** `.dmg` / `.zip`
+- **Windows:** `.exe`
+- **macOS (ARM64 &amp; Intel):** `.dmg`
 - **Linux:** `.AppImage` / `.tar.gz`
 
 It connects over Network ADB, fetches the latest **Lunar Launcher** release, optionally installs **Lunar Keyboard**, and sets Lunar Launcher as your default Home screen.

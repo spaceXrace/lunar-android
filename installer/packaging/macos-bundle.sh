@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bundle the macOS binary into "Lunar Installer.app" and zip it.
+# Bundle the macOS binary into "Lunar Installer.app" and a .dmg disk image.
 # Usage: packaging/macos-bundle.sh <version> <x64|arm64> <path-to-binary>
 set -euo pipefail
 
@@ -71,23 +71,18 @@ if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 fi
 
-mkdir -p "$OUT_DIR"
-OUT_PATH="$OUT_DIR/Lunar-Installer-$VERSION-macos-$ARCH.zip"
-rm -f "$OUT_PATH"
-# ditto keeps the .app bundle structure and permissions intact.
-ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$OUT_PATH"
-echo "Wrote $OUT_PATH"
+if ! command -v hdiutil >/dev/null 2>&1; then
+  echo "hdiutil not found; run this script on macOS to build the .dmg package." >&2
+  exit 1
+fi
 
 # Drag-to-Applications disk image containing the .app bundle.
-if command -v hdiutil >/dev/null 2>&1; then
-  DMG_STAGE="$BUILD_ROOT/dmg"
-  mkdir -p "$DMG_STAGE"
-  cp -R "$APP_DIR" "$DMG_STAGE/"
-  ln -s /Applications "$DMG_STAGE/Applications"
-  DMG_PATH="$OUT_DIR/Lunar-Installer-$VERSION-macos-$ARCH.dmg"
-  rm -f "$DMG_PATH"
-  hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
-  echo "Wrote $DMG_PATH"
-else
-  echo "hdiutil not found; skipped the .dmg package."
-fi
+mkdir -p "$OUT_DIR"
+DMG_STAGE="$BUILD_ROOT/dmg"
+mkdir -p "$DMG_STAGE"
+cp -R "$APP_DIR" "$DMG_STAGE/"
+ln -s /Applications "$DMG_STAGE/Applications"
+DMG_PATH="$OUT_DIR/Lunar-Installer-$VERSION-macos-$ARCH.dmg"
+rm -f "$DMG_PATH"
+hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+echo "Wrote $DMG_PATH"

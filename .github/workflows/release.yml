@@ -165,11 +165,6 @@ jobs:
           mkdir -p release
           EXE="release/Lunar-Installer-${VER}-windows-x64.exe"
           cp target/release/lunar-installer.exe "$EXE"
-          if command -v zip >/dev/null 2>&1; then
-            (cd release && zip -j "Lunar-Installer-${VER}-windows-x64.zip" "Lunar-Installer-${VER}-windows-x64.exe")
-          else
-            powershell -NoProfile -Command "Compress-Archive -Path '$EXE' -DestinationPath 'release/Lunar-Installer-${VER}-windows-x64.zip' -Force"
-          fi
           ls -la release
 
       - name: Build macOS packages

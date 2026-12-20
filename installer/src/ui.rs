@@ -667,8 +667,6 @@ pub fn draw(app: &mut InstallerApp, ui: &mut Ui) {
             },
         );
     });
-
-    draw_drop_overlay(ui, app, root_rect);
 }
 
 fn paint_background(ui: &mut Ui, app: &InstallerApp, rect: Rect) {
@@ -704,45 +702,6 @@ fn paint_background(ui: &mut Ui, app: &InstallerApp, rect: Rect) {
         );
     }
     painter.rect_filled(rect, 0.0, Color32::from_black_alpha(24));
-}
-
-fn draw_drop_overlay(ui: &mut Ui, app: &InstallerApp, rect: Rect) {
-    let hovering = ui.ctx().input(|input| !input.raw.hovered_files.is_empty());
-    if !hovering || app.is_working() {
-        return;
-    }
-    let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, Color32::from_black_alpha(185));
-    let panel = Rect::from_center_size(rect.center(), Vec2::new(460.0, 190.0));
-    painter.rect_filled(panel, CornerRadius::same(24), c(17, 24, 39, 242));
-    painter.rect_stroke(
-        panel,
-        CornerRadius::same(24),
-        Stroke::new(1.5, c(96, 188, 255, 120)),
-        StrokeKind::Inside,
-    );
-    draw_apk_icon(
-        painter,
-        Rect::from_center_size(
-            Pos2::new(panel.center().x, panel.center().y - 42.0),
-            Vec2::new(44.0, 38.0),
-        ),
-        CYAN,
-    );
-    painter.text(
-        Pos2::new(panel.center().x, panel.center().y),
-        Align2::CENTER_CENTER,
-        "Drop the APK to use it",
-        font_semi(19.0),
-        TEXT,
-    );
-    painter.text(
-        Pos2::new(panel.center().x, panel.center().y + 30.0),
-        Align2::CENTER_CENTER,
-        "Release the file anywhere on this window",
-        font_regular(12.5),
-        muted(),
-    );
 }
 
 fn header(ui: &mut Ui, app: &InstallerApp) {
@@ -796,8 +755,8 @@ struct BandStatus {
 fn current_band_status(app: &InstallerApp) -> BandStatus {
     match app.step {
         WizardStep::Prepare => BandStatus {
-            title: "Prepare your Android box".to_string(),
-            subtitle: "Turn on network debugging on your Android box and note its IP address — then continue.".to_string(),
+            title: "Prepare your Android TV box".to_string(),
+            subtitle: "Turn on Network debugging and note its IP address, then continue.".to_string(),
             icon: BandIcon::Home,
             tint: CYAN,
             progress: None,
@@ -807,11 +766,11 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
                 let title = match app.maintenance_action {
                     Some(MaintenanceAction::Uninstall) => "Uninstalling Lunar Launcher…".to_string(),
                     Some(MaintenanceAction::RestoreHome) => "Restoring a backup Home launcher…".to_string(),
-                    None => "Working on the Android box…".to_string(),
+                    None => "Working on your TV box…".to_string(),
                 };
                 BandStatus {
                     title,
-                    subtitle: "A backup Home launcher is enabled and selected before anything is removed, so the screen never goes blank.".to_string(),
+                    subtitle: "A backup launcher is enabled and set as Home first, so your TV never lands on a blank screen.".to_string(),
                     icon: BandIcon::Spinner,
                     tint: CYAN,
                     progress: None,
@@ -819,7 +778,7 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
             } else if app.phase == Phase::Connecting {
                 BandStatus {
                     title: format!("Connecting to {}…", app.target.trim()),
-                    subtitle: "Accept the Allow debugging prompt on the Android box with its remote, then tick Always allow from this computer.".to_string(),
+                    subtitle: "Accept the Allow debugging prompt on your TV with the remote, and tick Always allow from this computer.".to_string(),
                     icon: BandIcon::Spinner,
                     tint: AMBER,
                     progress: None,
@@ -842,8 +801,8 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
                 }
             } else if app.scanning {
                 BandStatus {
-                    title: "Looking for your Android box…".to_string(),
-                    subtitle: "Scanning your home network for an Android box with network debugging enabled.".to_string(),
+                    title: "Looking for your TV box…".to_string(),
+                    subtitle: "Scanning your local network for devices with Network debugging enabled.".to_string(),
                     icon: BandIcon::Spinner,
                     tint: AMBER,
                     progress: None,
@@ -852,7 +811,7 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
                 if scan.hosts.is_empty() {
                     BandStatus {
                         title: "No device found yet".to_string(),
-                        subtitle: "Check Network debugging on the Android box or enter its IP address below.".to_string(),
+                        subtitle: "Double-check Network debugging on your TV box, or enter its IP address below.".to_string(),
                         icon: BandIcon::Dot,
                         tint: AMBER,
                         progress: None,
@@ -868,7 +827,7 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
                 } else {
                     BandStatus {
                         title: format!("Found {} devices", scan.hosts.len()),
-                        subtitle: "Pick your device below and click Connect.".to_string(),
+                        subtitle: "Pick your TV box below and click Connect.".to_string(),
                         icon: BandIcon::Device,
                         tint: GREEN,
                         progress: None,
@@ -876,8 +835,8 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
                 }
             } else {
                 BandStatus {
-                    title: "Connect your Android box".to_string(),
-                    subtitle: "Find your Android box on the home network or enter its IP address.".to_string(),
+                    title: "Connect your TV box".to_string(),
+                    subtitle: "Pick a device found on your network or enter its IP address.".to_string(),
                     icon: BandIcon::Dot,
                     tint: BLUE,
                     progress: None,
@@ -895,7 +854,7 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
                     .and_then(|stage| stage.detail.clone())
                     .filter(|detail| !detail.is_empty())
                     .unwrap_or_else(|| {
-                        "Keep the Android box on and connected to the network until Lunar Launcher opens.".to_string()
+                        "Keep your TV box powered on and connected until Lunar Launcher opens.".to_string()
                     });
                 BandStatus {
                     title,
@@ -924,7 +883,7 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
                 if let Some(release) = &app.release {
                     BandStatus {
                         title: "Ready to install".to_string(),
-                        subtitle: format!("Lunar Launcher {} · latest GitHub release", release.tag),
+                        subtitle: format!("Lunar Launcher {} · latest release", release.tag),
                         icon: BandIcon::Apk,
                         tint: GREEN,
                         progress: None,
@@ -932,7 +891,7 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
                 } else {
                     BandStatus {
                         title: "Choose a build".to_string(),
-                        subtitle: "Pick a release or a local APK below.".to_string(),
+                        subtitle: "Use the latest release or paste a local APK path below.".to_string(),
                         icon: BandIcon::Warn,
                         tint: AMBER,
                         progress: None,
@@ -941,7 +900,7 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
             } else if app.release_status == ReleaseStatus::Loading {
                 BandStatus {
                     title: "Checking for the latest release…".to_string(),
-                    subtitle: "Looking up Lunar Launcher on GitHub. You can also drop a local APK below.".to_string(),
+                    subtitle: "Looking up Lunar Launcher on GitHub. You can also paste a local APK path below.".to_string(),
                     icon: BandIcon::Spinner,
                     tint: BLUE,
                     progress: None,
@@ -949,7 +908,7 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
             } else {
                 BandStatus {
                     title: "Choose a build".to_string(),
-                    subtitle: "No GitHub release is available right now — use a local APK below.".to_string(),
+                    subtitle: "Couldn't fetch a GitHub release — paste a local APK path below.".to_string(),
                     icon: BandIcon::Warn,
                     tint: AMBER,
                     progress: None,
@@ -967,11 +926,15 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
                 BandStatus {
                     title: format!("Lunar Launcher{version} is installed"),
                     subtitle: if has_warnings {
-                        "Installed with a few finishing notes for your Android box.".to_string()
+                        if report.warnings.len() == 1 {
+                            "Installed — review the note below to finish setup on your TV.".to_string()
+                        } else {
+                            "Installed — review the notes below to finish setup on your TV.".to_string()
+                        }
                     } else if report.launch.requested {
-                        "Lunar Launcher should be open on your Android box now. Press Home on the remote to come back to it anytime.".to_string()
+                        "Lunar Launcher should be open on your TV now. Press Home on the remote anytime to return to it.".to_string()
                     } else {
-                        "All done — open Lunar Launcher from your Android box's apps anytime.".to_string()
+                        "All set — open Lunar Launcher from your apps list anytime.".to_string()
                     },
                     icon: if has_warnings {
                         BandIcon::Warn
@@ -984,7 +947,7 @@ fn current_band_status(app: &InstallerApp) -> BandStatus {
             } else {
                 BandStatus {
                     title: "Install complete".to_string(),
-                    subtitle: "Lunar Launcher is ready on your Android box.".to_string(),
+                    subtitle: "Lunar Launcher is ready on your TV box.".to_string(),
                     icon: BandIcon::Check,
                     tint: GREEN,
                     progress: None,
@@ -1202,15 +1165,15 @@ fn step_prepare(ui: &mut Ui, app: &InstallerApp) {
         let steps: [(&str, &str); 3] = [
             (
                 "Turn on Developer options",
-                "Settings → Device Preferences → About → select Build seven times. On Google TV: Settings → System → About → Android TV OS build.",
+                "Open Settings → Device Preferences → About and click Build 7 times. On Google TV: Settings → System → About → Android TV OS build.",
             ),
             (
-                "Enable network debugging",
-                "Settings → Device Preferences → Developer options → turn on USB debugging and Network debugging.",
+                "Enable Network debugging",
+                "Open Settings → Device Preferences → Developer options and turn on USB debugging and Network debugging. On NVIDIA Shield, this opens ADB on port 5555.",
             ),
             (
                 "Note its IP address",
-                "The IP address is shown right in the Network debugging screen (or under Settings → Device Preferences → About → Status). Keep the Android box and this computer on the same home network.",
+                "You'll see the IP right inside Network debugging, or under Settings → Device Preferences → About → Status. Keep your TV box and this computer on the same network.",
             ),
         ];
         for (index, (title, body)) in steps.iter().enumerate() {
@@ -1244,7 +1207,7 @@ fn step_prepare(ui: &mut Ui, app: &InstallerApp) {
         notice_frame(NoticeKind::Warn).show(ui, |ui| {
             wrapped_label(
                 ui,
-                "The first time you connect, the Android box shows an Allow debugging prompt. Choose Allow with its remote and tick Always allow from this computer.",
+                "On first connect, your TV will ask to Allow debugging. Choose Allow with the remote and tick Always allow from this computer.",
                 12.1,
                 false,
                 notice_text_color(NoticeKind::Warn),
@@ -1253,17 +1216,17 @@ fn step_prepare(ui: &mut Ui, app: &InstallerApp) {
 
         ui.add_space(6.0);
         egui::CollapsingHeader::new(
-            RichText::new("Troubleshooting & supported devices")
+            RichText::new("Troubleshooting & compatibility")
                 .font(font_regular(12.0))
                 .color(muted()),
         )
         .default_open(false)
         .show(ui, |ui| {
             let bullets = [
-                "Nothing found in the scan: make sure both devices are on the same LAN (not a guest network), turn Network debugging off and on, disable any VPN on this computer, and try entering the IP manually.",
-                "The box reports “No ADB devices”: toggle Network debugging in Developer options again, then scan. Some networks block device-to-device traffic (AP isolation).",
-                "Other Android TVs: use the APK installation method.",
-                "Requirements: Android 10 (API 29) or newer. No root needed.",
+                "Not showing up in the scan: make sure both devices share the same network (not guest Wi-Fi), pause any VPN on this computer, toggle Network debugging off and back on, or enter the IP manually.",
+                "Connection blocked or “No ADB devices”: toggle Network debugging again and re-scan. Some routers block device-to-device traffic (AP isolation).",
+                "No Network debugging option: some Google TV builds only offer pairing-code Wireless debugging. This installer uses port 5555, so sideload the APK directly on the box instead.",
+                "Requirements: Android 10 (API 29) or newer. No root required.",
             ];
             for bullet in bullets {
                 bullet_row(ui, bullet, muted(), 11.7);
@@ -1286,15 +1249,15 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
             .map(|scan| scan.interfaces.iter().map(|i| i.address.clone()).collect())
             .unwrap_or_default();
         let base = if interfaces.is_empty() {
-            "This computer's network address is unknown".to_string()
+            "This computer's IP couldn't be detected".to_string()
         } else {
             format!("This computer: {}", interfaces.join(", "))
         };
         let summary = if scanning {
             if interfaces.is_empty() {
-                "Scanning your network for your Android box…".to_string()
+                "Scanning your network for TV boxes…".to_string()
             } else {
-                format!("{base} · Scanning for your Android box…")
+                format!("{base} · Scanning your network…")
             }
         } else if let Some(scan) = &app.scan {
             if scan.hosts.is_empty() {
@@ -1382,7 +1345,7 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
                         );
                         wrapped_label(
                             ui,
-                            "If the Android box shows an Allow debugging prompt, choose Allow with its remote and tick Always allow from this computer.",
+                            "Check your TV screen for the Allow debugging prompt, choose Allow with the remote, and tick Always allow from this computer.",
                             12.0,
                             false,
                             muted(),
@@ -1413,7 +1376,7 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
             );
             let lunar_text = if device.lunar_installed {
                 format!(
-                    "Lunar Launcher{} is already installed at {host} — installing will update it.",
+                    "Lunar Launcher{} is installed at {host} — installing will update it in place.",
                     device
                         .lunar_version
                         .as_ref()
@@ -1421,7 +1384,7 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
                         .unwrap_or_default()
                 )
             } else {
-                format!("Lunar Launcher isn't installed yet · {host}")
+                format!("Not installed yet · {host}")
             };
             inset_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1450,7 +1413,7 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 wrapped_label(ui, &label, 14.0, true, TEXT);
                                 if device.is_tv {
-                                    badge(ui, "ANDROID BOX", GREEN);
+                                    badge(ui, "ANDROID TV", GREEN);
                                 } else {
                                     badge(ui, "ANDROID DEVICE", AMBER);
                                 }
@@ -1486,7 +1449,7 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
                 notice_frame(NoticeKind::Warn).show(ui, |ui| {
                     wrapped_label(
                         ui,
-                        "This device doesn't identify itself as an Android TV device. Lunar Launcher is designed for Android TV boxes and may behave unexpectedly on a phone, emulator, or tablet.",
+                        "This device doesn't report itself as Android TV. Lunar Launcher is built for TV screens and remotes, so it may not work properly on a phone, tablet, or emulator.",
                         12.0,
                         false,
                         notice_text_color(NoticeKind::Warn),
@@ -1513,7 +1476,7 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
                 let response = ui.add_sized(
                     Vec2::new(input_width, 40.0),
                     egui::TextEdit::singleline(&mut app.target)
-                        .hint_text(RichText::new("Enter Android box IP address").color(faint()))
+                        .hint_text(RichText::new("e.g. 192.168.1.42").color(faint()))
                         .font(font_regular(14.0))
                         .frame(edit_frame)
                         .desired_width(input_width),
@@ -1535,7 +1498,7 @@ fn step_connect(ui: &mut Ui, app: &mut InstallerApp) {
             ui.add_space(2.0);
             wrapped_label(
                 ui,
-                "Enter the IP address from the Android box's network settings, or pick a found device above.",
+                "Pick a device found above, or enter the IP address shown in Network debugging.",
                 11.8,
                 false,
                 faint(),
@@ -1582,7 +1545,7 @@ fn maintenance_controls(ui: &mut Ui, app: &mut InstallerApp) {
                         "Switching Home first, then uninstalling Lunar Launcher…"
                     }
                     Some(MaintenanceAction::RestoreHome) => "Enabling and selecting a backup Home launcher…",
-                    None => "Working on the Android box…",
+                    None => "Working on your TV box…",
                 };
                 wrapped_label(ui, label, 12.5, false, muted());
             });
@@ -1605,7 +1568,7 @@ fn maintenance_controls(ui: &mut Ui, app: &mut InstallerApp) {
                 );
                 wrapped_label(
                     ui,
-                    "A backup Home launcher (Projectivy or Android TV Home) is enabled and selected first so the screen never goes blank, then Lunar Launcher is removed. Lunar Keyboard stays installed.",
+                    "A backup launcher (Projectivy or Android TV Home) is enabled and set as Home first so you won't be left with a blank screen, then Lunar Launcher is removed. Lunar Keyboard stays installed.",
                     11.9,
                     false,
                     notice_text_color(NoticeKind::Warn),
@@ -1636,7 +1599,7 @@ fn maintenance_controls(ui: &mut Ui, app: &mut InstallerApp) {
                 }
                 wrapped_label(
                     ui,
-                    "Switches Home to a backup launcher first, so the box never lands on a black screen.",
+                    "Safely switches back to a backup launcher before removing Lunar.",
                     11.5,
                     false,
                     faint(),
@@ -1652,7 +1615,7 @@ fn maintenance_controls(ui: &mut Ui, app: &mut InstallerApp) {
             }
             wrapped_label(
                 ui,
-                "Fixes a blank screen by enabling and selecting another installed launcher.",
+                "Recovers a blank screen by enabling and selecting another installed launcher.",
                 11.5,
                 false,
                 faint(),
@@ -1758,7 +1721,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
             ui.vertical_centered(|ui| {
                 wrapped_label(
                     ui,
-                    "Keep the Android box on and connected to the network until Lunar Launcher opens.",
+                    "Keep your TV box powered on and connected until Lunar Launcher opens.",
                     11.5,
                     false,
                     faint(),
@@ -1801,7 +1764,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                             wrapped_label(
                                 ui,
                                 &format!(
-                                    "{} · APK from this computer",
+                                    "{} · Local file on this computer",
                                     format_bytes(local.size)
                                 ),
                                 12.0,
@@ -1810,7 +1773,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                             );
                             wrapped_label(
                                 ui,
-                                "Sent straight over your network to the Android box.",
+                                "Sent directly over your network — no download needed.",
                                 11.5,
                                 false,
                                 faint(),
@@ -1836,7 +1799,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                             let time = ui.ctx().input(|input| input.time);
                             draw_spinner(ui.painter(), rect.center(), 6.5, time, TEXT);
                             ui.label(
-                                RichText::new("Checking the latest Lunar Launcher release on GitHub…")
+                                RichText::new("Checking GitHub for the latest Lunar Launcher release…")
                                     .font(font_regular(12.5))
                                     .color(muted()),
                             );
@@ -1886,7 +1849,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                                             meta.push(format_bytes(release.size));
                                         }
                                         if release.sha256.is_some() {
-                                            meta.push("SHA-256 published".to_string());
+                                            meta.push("SHA-256 available".to_string());
                                         }
                                         wrapped_label(
                                             ui,
@@ -1897,7 +1860,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                                         );
                                         wrapped_label(
                                             ui,
-                                            "Downloaded from GitHub when you install and checked against the release digest.",
+                                            "Downloaded when you install and verified against GitHub's SHA-256 checksum.",
                                             11.5,
                                             false,
                                             faint(),
@@ -1921,7 +1884,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                     inset_frame().show(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             ui.label(
-                                RichText::new("No release available")
+                                RichText::new("Couldn't load the latest release")
                                     .font(font_semi(13.5))
                                     .color(c(238, 238, 238, 230)),
                             );
@@ -1950,7 +1913,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
             let response = ui.add_sized(
                 Vec2::new(path_width, 32.0),
                 egui::TextEdit::singleline(&mut app.local_apk_input)
-                    .hint_text(RichText::new("Local .apk path (optional)").color(faint()))
+                    .hint_text(RichText::new("Paste or type a local .apk path (optional)").color(faint()))
                     .font(font_regular(12.5))
                     .frame(edit_frame)
                     .desired_width(path_width),
@@ -1978,13 +1941,6 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
         if refresh {
             app.refresh_release();
         }
-        wrapped_label(
-            ui,
-            "or drop an .apk anywhere on this window",
-            11.3,
-            false,
-            faint(),
-        );
         if let Some(error) = app.build_error.clone() {
             wrapped_label(ui, &error, 12.0, false, c(255, 179, 184, 255));
         }
@@ -2021,7 +1977,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                                 });
                                 wrapped_label(
                                     ui,
-                                    &format!("{} · from this computer", format_bytes(local.size)),
+                                    &format!("{} · Local file on this computer", format_bytes(local.size)),
                                     11.5,
                                     false,
                                     muted(),
@@ -2044,7 +2000,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                                             );
                                             wrapped_label(
                                                 ui,
-                                                "Checking the latest Lunar Keyboard release on GitHub…",
+                                                "Checking GitHub for the latest Lunar Keyboard release…",
                                                 12.0,
                                                 false,
                                                 muted(),
@@ -2069,7 +2025,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                                                 meta.push(format_bytes(release.size));
                                             }
                                             if release.sha256.is_some() {
-                                                meta.push("SHA-256 published".to_string());
+                                                meta.push("SHA-256 available".to_string());
                                             }
                                             wrapped_label(
                                                 ui,
@@ -2083,7 +2039,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
                                     ReleaseStatus::Error => {
                                         wrapped_label(
                                             ui,
-                                            "Lunar Keyboard release unavailable",
+                                            "Couldn't load Lunar Keyboard release",
                                             12.5,
                                             true,
                                             c(255, 226, 185, 240),
@@ -2123,7 +2079,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
             "opt-home",
             &mut app.options.set_home,
             "Make Lunar Launcher the Home app",
-            "Pressing Home on the remote opens Lunar Launcher.",
+            "Pressing Home on your remote opens Lunar Launcher. A backup launcher stays enabled for safety.",
             enabled,
         );
         option_row(
@@ -2131,7 +2087,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
             "opt-keyboard",
             &mut app.options.set_keyboard,
             "Install & enable Lunar Keyboard",
-            "Downloads Lunar Keyboard from GitHub and makes it the active on-screen keyboard. You can change it later in Settings.",
+            "Adds Lunar Keyboard and sets it as the active on-screen keyboard. Turn this off to skip it.",
             enabled,
         );
         option_row(
@@ -2139,7 +2095,7 @@ fn step_install(ui: &mut Ui, app: &mut InstallerApp) {
             "opt-launch",
             &mut app.options.launch,
             "Open Lunar Launcher when finished",
-            "Starts Lunar Launcher on the Android box as soon as the install is done.",
+            "Launches Lunar Launcher on your TV right after installing.",
             enabled,
         );
 
@@ -2157,7 +2113,7 @@ fn step_done(ui: &mut Ui, app: &mut InstallerApp) {
         let Some(report) = app.result.clone() else {
             wrapped_label(
                 ui,
-                "Lunar Launcher is ready on your Android box. Open it from the box's apps, or press Home on the remote if you set it as the launcher.",
+                "Lunar Launcher is ready on your TV box. Open it from your apps list, or press Home on the remote if you set it as Home.",
                 13.0,
                 false,
                 muted(),
@@ -2429,7 +2385,7 @@ fn result_banner(ui: &mut Ui, app: &InstallerApp) {
             }
             wrapped_label(
                 ui,
-                "Fix the issue above, then click Install again to try again.",
+                "Fix the issue above, then try installing again.",
                 12.0,
                 false,
                 notice_text_color(NoticeKind::Error),

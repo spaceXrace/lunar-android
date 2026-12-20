@@ -43,7 +43,7 @@ impl std::error::Error for TargetError {}
 pub fn parse_target(input: &str) -> Result<ParsedTarget, TargetError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err(TargetError("Enter the Android box's IP address.".to_string()));
+        return Err(TargetError("Enter your TV box's IP address.".to_string()));
     }
     let mut host = trimmed.to_string();
     let mut port = DEFAULT_ADB_PORT;
@@ -55,7 +55,9 @@ pub fn parse_target(input: &str) -> Result<ParsedTarget, TargetError> {
                     .parse::<u16>()
                     .ok()
                     .filter(|value| *value > 0)
-                    .ok_or_else(|| TargetError("That port number isn't valid.".to_string()))?;
+                    .ok_or_else(|| {
+                        TargetError("That port number isn't valid (use 1–65535).".to_string())
+                    })?;
                 host = left.to_string();
             }
         }
@@ -81,7 +83,8 @@ pub fn parse_target(input: &str) -> Result<ParsedTarget, TargetError> {
         });
     if !is_ip && !is_hostname {
         return Err(TargetError(
-            "That doesn't look like an IP address. Try something like 192.168.3.45.".to_string(),
+            "That doesn't look like an IP address or hostname. Try something like 192.168.1.42."
+                .to_string(),
         ));
     }
     Ok(ParsedTarget { host, port })
