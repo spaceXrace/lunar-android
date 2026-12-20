@@ -781,7 +781,10 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
 
     // --------------------------------------------------------------- install
     on_stage(InstallStageId::Install, StageUpdate::active(None));
-    let install_result = adb.shell(&format!("pm install -r -g {DEVICE_LAUNCHER_APK_PATH}"));
+    // `-d` lets an older build replace a newer one instead of failing with
+    // INSTALL_FAILED_VERSION_DOWNGRADE, so sideloading a release APK always
+    // works without uninstalling first (which would wipe the launcher config).
+    let install_result = adb.shell(&format!("pm install -r -d -g {DEVICE_LAUNCHER_APK_PATH}"));
     let _ = adb.shell(&format!("rm -f {DEVICE_LAUNCHER_APK_PATH}"));
     let install_output = match install_result {
         Ok(output) => output,
@@ -955,7 +958,7 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
         on_stage(InstallStageId::Keyboard, StageUpdate::skipped());
     } else {
         on_stage(InstallStageId::Keyboard, StageUpdate::active(None));
-        let kb_install = adb.shell(&format!("pm install -r -g {DEVICE_KEYBOARD_APK_PATH}"));
+        let kb_install = adb.shell(&format!("pm install -r -d -g {DEVICE_KEYBOARD_APK_PATH}"));
         let _ = adb.shell(&format!("rm -f {DEVICE_KEYBOARD_APK_PATH}"));
         let mut installed = false;
         match kb_install {

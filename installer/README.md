@@ -33,7 +33,7 @@ Then in the app, step through **Prepare → Connect → Install → Done**: the 
 Each APK is verified against its published SHA-256 when available, then:
 
 - push to `/data/local/tmp/lunar-launcher.apk` (and `/data/local/tmp/lunar-keyboard.apk` when selected) via ADB sync
-- `pm install -r -g`
+- `pm install -r -d -g` (`-d` allows installing an older build over a newer one without uninstalling and losing settings)
 - grant `READ_TV_LISTINGS` to `dev.lunar.launcher` and `RECORD_AUDIO` to `dev.lunar.keyboard`
 - optionally set Home (`set-home-activity --user 0`, role-holder fallback, verified via the resolved HOME activity; if the stock Android TV launcher still outranks Lunar, enables Lunar's Home-button accessibility override)
 - enable and set Lunar Keyboard (`ime enable` / `ime set` `dev.lunar.keyboard/.LunarImeService`)
@@ -102,7 +102,7 @@ cd installer
 cargo run --release          # build + run the app
 cargo test                   # tests + opt-in live test (skipped by default)
 cargo build --release        # target/release/lunar-installer
-./packaging/linux-package.sh 0.1.2 target/release/lunar-installer
+./packaging/linux-package.sh 0.2.0 target/release/lunar-installer
 ```
 
 Useful environment variables:

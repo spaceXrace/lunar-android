@@ -47,8 +47,8 @@ impl AdbTransport for FakeAdb {
 
 fn happy_adb() -> FakeAdb {
     FakeAdb::new(|command| match command {
-        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
-        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
         "dumpsys package dev.lunar.launcher" => {
             "Packages:\n  Package [dev.lunar.launcher]\n    versionName=1.2.3\n".to_string()
         }
@@ -135,9 +135,9 @@ fn happy_path_installs_launcher_keyboard_and_finishes_every_step() {
     assert!(logs.iter().any(|line| line.contains("pm install (Lunar Keyboard): Success")));
 
     for expected in [
-        "pm install -r -g /data/local/tmp/lunar-launcher.apk",
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk",
         "pm grant dev.lunar.launcher android.permission.READ_TV_LISTINGS",
-        "pm install -r -g /data/local/tmp/lunar-keyboard.apk",
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk",
         "pm grant dev.lunar.keyboard android.permission.RECORD_AUDIO",
         "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity",
         "cmd role add-role-holder --user 0 android.app.role.HOME dev.lunar.launcher",
@@ -223,8 +223,8 @@ fn explains_signature_mismatch_and_cleans_up() {
 #[test]
 fn home_warning_does_not_stop_finishing_steps() {
     let mut adb = FakeAdb::new(|command| match command {
-        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
-        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
         "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity" => {
             "Exception occurred while executing 'set-home-activity'".to_string()
         }
@@ -264,8 +264,8 @@ fn home_warning_does_not_stop_finishing_steps() {
 #[test]
 fn accepts_default_home_even_if_command_prints_nothing() {
     let mut adb = FakeAdb::new(|command| match command {
-        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
-        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
         "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity" => String::new(),
         "cmd shortcut get-default-launcher" => {
             "Launcher: ComponentInfo{dev.lunar.launcher/dev.lunar.launcher.MainActivity}".to_string()
@@ -290,8 +290,8 @@ fn accepts_default_home_even_if_command_prints_nothing() {
 #[test]
 fn home_verification_accepts_resolve_activity_output() {
     let mut adb = FakeAdb::new(|command| match command {
-        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
-        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
         "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity" => {
             "Success".to_string()
         }
@@ -331,8 +331,8 @@ fn stock_launcher_priority_enables_home_accessibility_override() {
     let services_state = Rc::clone(&services);
     let enabled_state = Rc::clone(&enabled);
     let mut adb = FakeAdb::new(move |command| match command {
-        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
-        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
         "dumpsys package dev.lunar.launcher" => {
             "Packages:\n  Package [dev.lunar.launcher]\n    versionName=0.1\n".to_string()
         }
@@ -398,8 +398,8 @@ fn stock_launcher_priority_enables_home_accessibility_override() {
 #[test]
 fn delivered_running_instance_counts_as_launched() {
     let mut adb = FakeAdb::new(|command| match command {
-        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
-        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
         "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity" => "Success".to_string(),
         "cmd shortcut get-default-launcher" => {
             "Launcher: ComponentInfo{dev.lunar.launcher/dev.lunar.launcher.MainActivity}".to_string()
@@ -467,8 +467,8 @@ fn skipped_options_emit_skipped_and_run_no_optional_commands() {
 #[test]
 fn keyboard_install_failure_warns_but_launcher_completes() {
     let mut adb = FakeAdb::new(|command| match command {
-        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
-        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => {
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk" => {
             "Failure [INSTALL_FAILED_INVALID_APK]".to_string()
         }
         "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity" => "Success".to_string(),
@@ -709,8 +709,8 @@ fn install_enables_a_backup_home_before_setting_lunar_as_home() {
     let stock_enabled = Rc::new(RefCell::new(false));
     let state = Rc::clone(&stock_enabled);
     let mut adb = FakeAdb::new(move |command| match command {
-        "pm install -r -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
-        "pm install -r -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
         "dumpsys package dev.lunar.launcher" => {
             "Packages:\n  Package [dev.lunar.launcher]\n    versionName=1.2.3\n".to_string()
         }
