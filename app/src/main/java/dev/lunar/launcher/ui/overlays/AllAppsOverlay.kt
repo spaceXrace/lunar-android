@@ -272,13 +272,21 @@ fun AllAppsOverlay(
                     }
                     true
                 } else {
+                    val lastRow = list.lastIndex / DockGeometry.COLUMNS
+                    val secondLastRow = index / DockGeometry.COLUMNS == lastRow - 1
                     val dest = gridDestination(
                         index,
                         list.size,
                         DockGeometry.COLUMNS,
                         if (horizontal) 0 else toward,
                         if (horizontal) toward else 0,
-                    )
+                    ) ?: if (!horizontal && toward > 0 && secondLastRow) {
+                        // No app directly below on a partially filled last row:
+                        // land on the last app in the bottom row instead of doing nothing.
+                        list.lastIndex
+                    } else {
+                        null
+                    }
                     if (dest != null) {
                         val targetPkg = list[dest].packageName
                         focusTravel.noteDirection(horizontal, toward)
