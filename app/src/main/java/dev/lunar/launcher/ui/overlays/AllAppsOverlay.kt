@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -142,8 +143,11 @@ fun AllAppsOverlay(
     }
 
     var lastHandledFocusTrigger by remember { mutableIntStateOf(0) }
+    val scrollJobRef = remember { arrayOfNulls<Job>(1) }
+    val pendingFocusPkgRef = remember { arrayOfNulls<String>(1) }
 
     fun requestFocusFor(pkg: String) {
+        pendingFocusPkgRef[0] = pkg
         focusJobRef[0]?.cancel()
         val req = requesters.getOrPut(pkg) { FocusRequester() }
         focusJobRef[0] = scope.launch {
@@ -151,7 +155,7 @@ fun AllAppsOverlay(
         }
     }
 
-    fun scrollForFocus(index: Int) {
+    fun scrollForFocus(index: Int, isRepeat: Boolean = false) {
         val list = latestApps.value
         if (list.isEmpty()) return
         val clamped = index.coerceIn(0, list.lastIndex)
@@ -160,7 +164,8 @@ fun AllAppsOverlay(
         val maxFirstRow = (totalRows - 3).coerceAtLeast(0)
         val targetFirstRow = if (row < 2) 0 else (row - 1).coerceIn(0, maxFirstRow)
         val targetFirstIndex = targetFirstRow * DockGeometry.COLUMNS
-        scope.launch {
+        scrollJobRef[0]?.cancel()
+        scrollJobRef[0] = scope.launch {
             if (targetFirstIndex >= list.size) return@launch
             val currentFirst = gridState.firstVisibleItemIndex / DockGeometry.COLUMNS
             if (currentFirst == targetFirstRow && targetFirstRow == 0 &&
@@ -168,7 +173,25 @@ fun AllAppsOverlay(
             ) {
                 return@launch
             }
-            gridState.animateScrollToItem(targetFirstIndex)
+            val firstItem = gridState.layoutInfo.visibleItemsInfo.minByOrNull { it.index }
+            val stepPx = firstItem?.let { item ->
+                val nextRowItem = gridState.layoutInfo.visibleItemsInfo.firstOrNull {
+                    it.index / DockGeometry.COLUMNS == item.index / DockGeometry.COLUMNS + 1
+                }
+                if (nextRowItem != null) (nextRowItem.offset.y - item.offset.y).toFloat() else 0f
+            } ?: 0f
+            if (firstItem != null && stepPx > 1f) {
+                val currentPx = (firstItem.index / DockGeometry.COLUMNS) * stepPx - firstItem.offset.y.toFloat()
+                val delta = targetFirstRow * stepPx - currentPx
+                if (kotlin.math.abs(delta) > 0.5f) {
+                    gridState.animateScrollBy(
+                        delta,
+                        tween(durationMillis = if (isRepeat) 100 else 180),
+                    )
+                }
+            } else {
+                gridState.animateScrollToItem(targetFirstIndex)
+            }
         }
     }
 
@@ -288,10 +311,11 @@ fun AllAppsOverlay(
                         null
                     }
                     if (dest != null) {
+                        val isRepeat = event.nativeKeyEvent.repeatCount > 0
                         val targetPkg = list[dest].packageName
                         focusTravel.noteDirection(horizontal, toward)
                         focusedIndex = dest
-                        scrollForFocus(dest)
+                        scrollForFocus(dest, isRepeat)
                         requestFocusFor(targetPkg)
                     }
                     true
@@ -484,7 +508,13 @@ fun AllAppsOverlay(
                                         if (reorderActive && heldPackage != null && heldPackage != pkg) {
                                             requestFocusFor(heldPackage)
                                         } else {
-                                            focusedIndex = index
+                                            val pending = pendingFocusPkgRef[0]
+                                            if (pending != null && pending != pkg) {
+                                                // Ignore stale intermediate focus while a newer target is in flight.
+                                            } else {
+                                                pendingFocusPkgRef[0] = null
+                                                focusedIndex = index
+                                            }
                                         }
                                     },
                                     focusRequester = requesters.getOrPut(pkg) {

@@ -467,6 +467,8 @@ internal fun SettingsCapsuleList(
     val listCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val controller = remember(pageKey) { ScrollFocusController() }
     val requesters = remember(pageKey) { mutableMapOf<String, FocusRequester>() }
+    val logicalIndexRef = remember(pageKey) { intArrayOf(focusedIndex) }
+    val pendingFocusKeyRef = remember(pageKey) { arrayOfNulls<String>(1) }
     val latestItems = rememberUpdatedState(items)
     val latestOnFocus = rememberUpdatedState(onFocusChange)
     val latestFocusedIndex = rememberUpdatedState(focusedIndex)
@@ -480,20 +482,30 @@ internal fun SettingsCapsuleList(
     fun targetOffsetPx(index: Int, count: Int) =
         (index - focusAt).coerceIn(0, maxWindowStart(count)) * rowStepPx
     fun currentScrollPx() = listState.firstVisibleItemIndex * rowStepPx + listState.firstVisibleItemScrollOffset
-    fun requestFocusWhenReady(key: String) { controller.focus(scope) { requesters[key] } }
-    fun scrollToFocus(index: Int) {
+    fun requestFocusWhenReady(key: String) {
+        pendingFocusKeyRef[0] = key
+        controller.focus(scope) { requesters[key] }
+    }
+    fun scrollToFocus(index: Int, durationMs: Int = 190) {
         val list = latestItems.value
         if (list.isEmpty()) return
         val delta = targetOffsetPx(index, list.size) - currentScrollPx()
-        controller.scroll(scope, delta, 260) { value, spec -> listState.animateScrollBy(value, spec) }
+        controller.scroll(scope, delta, durationMs) { value, spec -> listState.animateScrollBy(value, spec) }
     }
-    fun moveFocus(target: Int) {
+    fun moveFocus(target: Int, isRepeat: Boolean = false) {
         val list = latestItems.value
         if (list.isEmpty()) return
         val index = target.coerceIn(0, list.lastIndex)
+        logicalIndexRef[0] = index
         if (index != latestFocusedIndex.value) latestOnFocus.value(index)
-        scrollToFocus(index)
+        scrollToFocus(index, if (isRepeat) 100 else 190)
         requestFocusWhenReady(list[index].key)
+    }
+    fun stepFocus(delta: Int, isRepeat: Boolean) {
+        val list = latestItems.value
+        if (list.isEmpty()) return
+        val next = (logicalIndexRef[0].coerceIn(0, list.lastIndex) + delta).coerceIn(0, list.lastIndex)
+        moveFocus(next, isRepeat)
     }
     fun handleWheel(deltaY: Float, localY: Float) {
         val list = latestItems.value
@@ -517,6 +529,7 @@ internal fun SettingsCapsuleList(
                 focused.coerceIn(first, (first + inView - 1).coerceAtMost(count - 1))
             }
             if (nextFocus != focused) {
+                logicalIndexRef[0] = nextFocus
                 latestOnFocus.value(nextFocus)
                 list.getOrNull(nextFocus)?.let { requestFocusWhenReady(it.key) }
             }
@@ -528,11 +541,14 @@ internal fun SettingsCapsuleList(
     LaunchedEffect(pageKey, items.size) {
         if (items.isEmpty()) return@LaunchedEffect
         val target = focusedIndex.coerceIn(0, items.lastIndex)
+        logicalIndexRef[0] = target
         if (target != focusedIndex) onFocusChange(target)
         val window = (target - focusAt).coerceIn(0, maxWindowStart(items.size))
         controller.cancelScroll()
         runCatching { listState.scrollToItem(window) }
-        controller.focus(scope, 24) { items.getOrNull(target)?.key?.let { requesters[it] } }
+        val key = items.getOrNull(target)?.key
+        pendingFocusKeyRef[0] = key
+        controller.focus(scope, 24) { key?.let { requesters[it] } }
     }
     val bottomPad = if (items.size > inView) {
         (viewportHeight.value + 1f - inView * SettingsMetrics.RowStep.value).coerceAtLeast(0f)
@@ -542,6 +558,15 @@ internal fun SettingsCapsuleList(
         ).coerceAtLeast(0f)
     Box(
         modifier = modifier.onGloballyPositioned { listCoordsRef[0] = it }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val isRepeat = event.nativeKeyEvent.repeatCount > 0
+                when (event.key) {
+                    Key.DirectionUp -> { stepFocus(-1, isRepeat); true }
+                    Key.DirectionDown -> { stepFocus(1, isRepeat); true }
+                    else -> false
+                }
+            }
             .pointerInput(pageKey, inView, viewportHeight) {
                 awaitPointerEventScope {
                     while (true) {
@@ -581,7 +606,18 @@ internal fun SettingsCapsuleList(
                     SettingsCapsuleRow(
                         item, index, items.lastIndex, requester, listState,
                         topPadPx, rowStepPx, rowHeightPx, viewportPx, maxScrollPx,
-                        { onFocusChange(index) }, ::moveFocus, Modifier.fillMaxWidth(),
+                        {
+                            val pending = pendingFocusKeyRef[0]
+                            if (pending != null && pending != item.key) {
+                                // Ignore stale intermediate focus while a newer target is in flight.
+                            } else {
+                                pendingFocusKeyRef[0] = null
+                                logicalIndexRef[0] = index
+                                onFocusChange(index)
+                            }
+                        },
+                        { target -> moveFocus(target) },
+                        Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -819,14 +855,7 @@ internal fun SettingsCapsuleRow(
                         if (event.nativeKeyEvent.repeatCount == 0 && latestItem.value.showChevron) latestOnClick.value()
                         return@onPreviewKeyEvent true
                     }
-                    Key.DirectionUp -> {
-                        if (index > 0) latestOnMoveFocus.value(index - 1)
-                        return@onPreviewKeyEvent true
-                    }
-                    Key.DirectionDown -> {
-                        if (index < lastIndex) latestOnMoveFocus.value(index + 1)
-                        return@onPreviewKeyEvent true
-                    }
+                    Key.DirectionUp, Key.DirectionDown -> return@onPreviewKeyEvent false
                 }
                 false
             }

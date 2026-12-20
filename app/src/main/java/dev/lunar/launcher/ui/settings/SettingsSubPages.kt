@@ -640,9 +640,15 @@ private fun WallpaperGridSettingsPage(
     val requesters = remember(categoryIndex) { options.associate { it.id to FocusRequester() } }
     val stepPx = with(density) { SettingsMetrics.WpStep.toPx() }
     val viewportPx = with(density) { SettingsMetrics.WpViewHeight.toPx() }
+    val wpPadX = 24.dp
+    val wpPadTop = 20.dp
+    val wpPadBottom = 16.dp
+    val wpPadTopPx = with(density) { wpPadTop.toPx() }
+    val logicalItemRef = remember(categoryIndex) { intArrayOf(focusedItemIndex) }
+    val pendingFocusIdRef = remember(categoryIndex) { arrayOfNulls<String>(1) }
     fun currentScrollPx(): Float {
         val info = gridState.layoutInfo.visibleItemsInfo.minByOrNull { it.index } ?: return 0f
-        return (info.index / 4) * stepPx - info.offset.y.toFloat()
+        return (info.index / 4) * stepPx - (info.offset.y.toFloat() - wpPadTopPx)
     }
     fun targetScrollPx(index: Int, count: Int): Float {
         if (count <= 0) return 0f
@@ -650,12 +656,15 @@ private fun WallpaperGridSettingsPage(
         if (total <= viewportPx) return 0f
         return (index / 4 * stepPx - (viewportPx - stepPx) / 2f).coerceIn(0f, (total - viewportPx).coerceAtLeast(0f))
     }
-    fun moveItemFocus(target: Int) {
+    fun moveItemFocus(target: Int, isRepeat: Boolean = false) {
         if (options.isEmpty()) return
         val index = target.coerceIn(0, options.lastIndex)
+        logicalItemRef[0] = index
+        pendingFocusIdRef[0] = options[index].id
         if (index != focusedItemIndex) { focusedItemIndex = index; onFocusChange(index) }
         val delta = targetScrollPx(index, options.size) - currentScrollPx()
-        controller.scroll(scope, delta, 260) { value, spec -> gridState.animateScrollBy(value, spec) }
+        val durationMs = if (isRepeat) 100 else 190
+        controller.scroll(scope, delta, durationMs) { value, spec -> gridState.animateScrollBy(value, spec) }
         controller.focus(scope) { requesters[options[index].id] }
     }
     fun selectCategory(next: Int) {
@@ -666,7 +675,9 @@ private fun WallpaperGridSettingsPage(
     }
     fun enterGrid() {
         if (options.isEmpty()) return
-        val index = focusedItemIndex.coerceIn(0, options.lastIndex)
+        val index = logicalItemRef[0].coerceIn(0, options.lastIndex)
+        logicalItemRef[0] = index
+        pendingFocusIdRef[0] = options[index].id
         chipsFocused = false; onFocusChange(index)
         controller.focus(scope) { requesters[options[index].id] }
     }
@@ -721,8 +732,8 @@ private fun WallpaperGridSettingsPage(
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown) {
                         when (event.key) {
-                            Key.DirectionLeft -> { if (event.nativeKeyEvent.repeatCount == 0) selectCategory(categoryIndex - 1); true }
-                            Key.DirectionRight -> { if (event.nativeKeyEvent.repeatCount == 0) selectCategory(categoryIndex + 1); true }
+                            Key.DirectionLeft -> { selectCategory(categoryIndex - 1); true }
+                            Key.DirectionRight -> { selectCategory(categoryIndex + 1); true }
                             Key.DirectionDown -> { if (event.nativeKeyEvent.repeatCount == 0) enterGrid(); true }
                             Key.Enter, Key.DirectionCenter -> { if (event.nativeKeyEvent.repeatCount == 0) enterGrid(); true }
                             Key.DirectionUp -> {
@@ -785,8 +796,44 @@ private fun WallpaperGridSettingsPage(
             }
         }
         Box(
-            modifier = Modifier.offset(x = SettingsMetrics.WpLeft, y = SettingsMetrics.WpGridTop)
-                .width(820.dp).height(SettingsMetrics.WpViewHeight).clipToBounds(),
+            modifier = Modifier.offset(x = SettingsMetrics.WpLeft - wpPadX, y = SettingsMetrics.WpGridTop - wpPadTop)
+                .width(820.dp + wpPadX * 2).height(SettingsMetrics.WpViewHeight + wpPadTop + wpPadBottom)
+                .clipToBounds()
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown || chipsFocused || options.isEmpty()) return@onPreviewKeyEvent false
+                    val isRepeat = event.nativeKeyEvent.repeatCount > 0
+                    val cur = logicalItemRef[0].coerceIn(0, options.lastIndex)
+                    when (event.key) {
+                        Key.DirectionLeft -> {
+                            if (cur % 4 == 0) {
+                                if (!isRepeat) latestOnBack.value()
+                            } else {
+                                gridDestination(cur, options.size, 4, 0, -1)?.let { moveItemFocus(it, isRepeat) }
+                            }
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            gridDestination(cur, options.size, 4, 0, 1)?.let { moveItemFocus(it, isRepeat) }
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            if (cur < 4) {
+                                if (!isRepeat) {
+                                    pendingFocusIdRef[0] = null
+                                    runCatching { chipsRequester.requestFocus() }
+                                }
+                            } else {
+                                gridDestination(cur, options.size, 4, -1, 0)?.let { moveItemFocus(it, isRepeat) }
+                            }
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            gridDestination(cur, options.size, 4, 1, 0)?.let { moveItemFocus(it, isRepeat) }
+                            true
+                        }
+                        else -> false
+                    }
+                },
         ) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(4), state = gridState,
@@ -794,7 +841,7 @@ private fun WallpaperGridSettingsPage(
                     state = gridState, orientation = Orientation.Vertical,
                     pointerGuard = pointerGuard, consumeOnlyIfCanScroll = false, stepDp = 102.dp,
                 ),
-                contentPadding = PaddingValues(0.dp),
+                contentPadding = PaddingValues(start = wpPadX, end = wpPadX, top = wpPadTop, bottom = wpPadBottom),
                 horizontalArrangement = Arrangement.spacedBy(SettingsMetrics.WpGap),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
@@ -816,26 +863,16 @@ private fun WallpaperGridSettingsPage(
                             },
                             onFocused = {
                                 chipsFocused = false
-                                if (focusedItemIndex != index) { focusedItemIndex = index; onFocusChange(index) }
-                            },
-                            onDirectionKey = { horizontal, toward ->
-                                when {
-                                    horizontal && toward < 0 -> {
-                                        if (index % 4 == 0) latestOnBack.value()
-                                        else gridDestination(index, options.size, 4, 0, -1)?.let(::moveItemFocus)
-                                        true
-                                    }
-                                    horizontal && toward > 0 -> {
-                                        gridDestination(index, options.size, 4, 0, 1)?.let(::moveItemFocus); true
-                                    }
-                                    !horizontal && toward < 0 -> {
-                                        if (index < 4) runCatching { chipsRequester.requestFocus() }
-                                        else gridDestination(index, options.size, 4, -1, 0)?.let(::moveItemFocus)
-                                        true
-                                    }
-                                    else -> { gridDestination(index, options.size, 4, 1, 0)?.let(::moveItemFocus); true }
+                                val pending = pendingFocusIdRef[0]
+                                if (pending != null && pending != option.id) {
+                                    // Ignore stale intermediate focus while a newer target is in flight.
+                                } else {
+                                    pendingFocusIdRef[0] = null
+                                    logicalItemRef[0] = index
+                                    if (focusedItemIndex != index) { focusedItemIndex = index; onFocusChange(index) }
                                 }
                             },
+                            onDirectionKey = null,
                             face = {
                                 Box(modifier = Modifier.fillMaxWidth().aspectRatio(360f / 203f).clip(shape)) {
                                     if (option.drawableRes != null) {
