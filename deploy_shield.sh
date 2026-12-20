@@ -9,6 +9,14 @@ export JAVA_HOME="${JAVA_HOME:-$HOME/.local/jdks/jdk-21}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 
+# Use the release key by default so local deploys can update release-signed installs.
+if [[ -z "${LUNAR_KEYSTORE_PATH:-}" && -f "$HOME/.config/lunar/keystore.env" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$HOME/.config/lunar/keystore.env"
+  set +a
+fi
+
 ADB=(adb -s "$SHIELD_ADDR")
 HOME_QUERY="cmd package query-activities --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME"
 RESOLVE_HOME="cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME"
@@ -95,8 +103,12 @@ restore_home() {
 case "$MODE" in
   deploy)
     cd "$SCRIPT_DIR"
-    ./gradlew :app:assembleRelease
     connect
+    installed_version_code="$("${ADB[@]}" shell dumpsys package dev.lunar.launcher 2>/dev/null \
+      | awk -F= '/versionCode=/{print $2}' | awk '{print $1; exit}')"
+    version_code=$(( ${installed_version_code:-0} + 1 ))
+    echo "Building local main as versionCode $version_code (installed: ${installed_version_code:-none})"
+    ./gradlew :app:assembleRelease -PversionCode="$version_code"
     "${ADB[@]}" install -r "$SCRIPT_DIR/app/build/outputs/apk/release/app-release.apk"
     "${ADB[@]}" shell pm grant dev.lunar.launcher android.permission.READ_TV_LISTINGS
     "${ADB[@]}" shell am start -n dev.lunar.launcher/.MainActivity

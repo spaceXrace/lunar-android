@@ -58,7 +58,8 @@ Lunar Launcher is designed first-class for both **Shield D-pad** AND Vincent's L
   ```
 - **Versioning & Signing:**
   - Pass `-PversionName=1.2.3 -PversionCode=42` to override defaults (`"0.1.1"` / `1`).
-  - Release signing reads `LUNAR_KEYSTORE_PATH`, `LUNAR_KEYSTORE_PASSWORD`, `LUNAR_KEY_ALIAS`, `LUNAR_KEY_PASSWORD`; when `LUNAR_KEYSTORE_PATH` is unset it falls back to the local debug keystore for frictionless `adb install -r`.
+  - Release signing reads `LUNAR_KEYSTORE_PATH`, `LUNAR_KEYSTORE_PASSWORD`, `LUNAR_KEY_ALIAS`, `LUNAR_KEY_PASSWORD`; `deploy_shield.sh` auto-loads `~/.config/lunar/keystore.env` when those are unset so local deploys can update release-signed installs, and falls back to the local debug keystore only if no release keystore is configured.
+  - `deploy_shield.sh` sets `-PversionCode` to one higher than the version installed on the Shield (queried over ADB) so local builds always upgrade cleanly instead of failing with `INSTALL_FAILED_VERSION_DOWNGRADE`.
 - **One-Command Build & Deploy:**
   ```bash
   ./deploy_shield.sh                 # build + install + launch
