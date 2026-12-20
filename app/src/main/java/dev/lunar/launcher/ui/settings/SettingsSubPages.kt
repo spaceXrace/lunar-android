@@ -72,8 +72,8 @@ internal val WALLPAPER_OPTIONS = listOf(
 internal data class WallpaperCategory(val id: String, val label: String, val options: List<WallpaperOption>)
 
 internal val WALLPAPER_CATEGORIES = listOf(
-    WallpaperCategory("lunar", "Lunar", WALLPAPER_OPTIONS.filter { it.drawableRes != null }),
     WallpaperCategory("ambient", "Ambient", WALLPAPER_OPTIONS.filter { it.drawableRes == null }),
+    WallpaperCategory("lunar", "Lunar", WALLPAPER_OPTIONS.filter { it.drawableRes != null }),
 )
 
 internal fun wallpaperMatches(currentId: String, optionId: String): Boolean {
