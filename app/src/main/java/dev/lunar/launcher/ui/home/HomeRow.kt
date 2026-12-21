@@ -543,7 +543,16 @@ fun SuggestionsRow(
     }
     val bounce = rememberRowBounce(row.id)
     val pullPx = remember(density) { with(density) { 5.dp.toPx() } }
-    var focusedMediaIndex by remember { mutableStateOf(0) }
+    var focusedMediaIndex by remember { mutableIntStateOf(0) }
+    val focusTargetIndex by remember(listState) {
+        derivedStateOf {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val first = visible.firstOrNull()?.index ?: 0
+            val last = visible.lastOrNull()?.index ?: 0
+            val target = focusedMediaIndex
+            if (target in first..last) target else first
+        }
+    }
     val canBack by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6
@@ -690,7 +699,7 @@ fun SuggestionsRow(
                                         )
                                     },
                                     onFocused = { focusedMediaIndex = index },
-                                    focusRequester = if (index == 0) firstItemFocusRequester else null,
+                                    focusRequester = if (index == focusTargetIndex) firstItemFocusRequester else null,
                                 )
                             }
                         }
