@@ -3,10 +3,11 @@ use lunar_installer::constants::{
     DEVICE_KEYBOARD_APK_PATH, DEVICE_LAUNCHER_APK_PATH,
 };
 use lunar_installer::install::{
-    describe_install_failure, install_lunar, parse_home_components, pm_install_succeeded,
-    read_device_info, restore_home, uninstall_lunar, InstallOptions, InstallStageId, StageStatus,
+    command_looks_failed, describe_install_failure, install_lunar, parse_home_components,
+    pm_install_succeeded, read_device_info, restore_home, uninstall_lunar, InstallOptions,
+    InstallStageId, StageStatus,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 struct FakeAdb {
@@ -158,6 +159,77 @@ fn happy_path_installs_launcher_keyboard_and_finishes_every_step() {
     assert!(stages.contains(&(InstallStageId::Home, StageStatus::Done)));
     assert!(stages.contains(&(InstallStageId::Keyboard, StageStatus::Done)));
     assert!(stages.contains(&(InstallStageId::Launch, StageStatus::Done)));
+}
+
+#[test]
+fn command_looks_failed_flags_unknown_input_method() {
+    assert!(command_looks_failed(
+        "Unknown input method dev.lunar.keyboard/.LunarImeService cannot be selected for user #0"
+    ));
+    assert!(command_looks_failed(
+        "java.lang.IllegalArgumentException: Unknown input method dev.lunar.keyboard/.LunarImeService cannot be selected"
+    ));
+    assert!(!command_looks_failed(""));
+    assert!(!command_looks_failed("Success"));
+}
+
+#[test]
+fn ime_registration_race_retries_until_keyboard_appears() {
+    let enable_calls = Rc::new(Cell::new(0));
+    let set_calls = Rc::new(Cell::new(0));
+    let enable_state = Rc::clone(&enable_calls);
+    let set_state = Rc::clone(&set_calls);
+    let mut adb = FakeAdb::new(move |command| match command {
+        "pm install -r -d -g /data/local/tmp/lunar-launcher.apk" => "Success".to_string(),
+        "pm install -r -d -g /data/local/tmp/lunar-keyboard.apk" => "Success".to_string(),
+        "cmd package set-home-activity --user 0 dev.lunar.launcher/.MainActivity" => {
+            "Success".to_string()
+        }
+        "cmd shortcut get-default-launcher" => {
+            "Launcher: ComponentInfo{dev.lunar.launcher/dev.lunar.launcher.MainActivity}\nSuccess"
+                .to_string()
+        }
+        "ime enable dev.lunar.keyboard/.LunarImeService" => {
+            let call = enable_state.get() + 1;
+            enable_state.set(call);
+            if call == 1 {
+                "Error: Unknown input method dev.lunar.keyboard/.LunarImeService cannot be selected for user #0".to_string()
+            } else {
+                String::new()
+            }
+        }
+        "ime set dev.lunar.keyboard/.LunarImeService" => {
+            let call = set_state.get() + 1;
+            set_state.set(call);
+            if call == 1 {
+                "Unknown input method dev.lunar.keyboard/.LunarImeService cannot be selected for user #0".to_string()
+            } else {
+                String::new()
+            }
+        }
+        "settings get secure default_input_method" => {
+            "dev.lunar.keyboard/.LunarImeService".to_string()
+        }
+        "am start -n dev.lunar.launcher/.MainActivity" => "Starting".to_string(),
+        _ => String::new(),
+    });
+    let launcher = launcher_apk();
+    let keyboard = keyboard_apk();
+    let (result, stages, logs) = run_install(
+        &mut adb,
+        &launcher,
+        Some(&keyboard),
+        InstallOptions::default(),
+    );
+    let report = result.expect("install succeeds after retries");
+    assert_eq!(enable_calls.get(), 2);
+    assert_eq!(set_calls.get(), 2);
+    assert!(report.keyboard.ok);
+    assert!(report.warnings.is_empty(), "unexpected warnings: {:?}", report.warnings);
+    assert!(logs
+        .iter()
+        .any(|line| line.contains("ime enable succeeded after 2 attempts")));
+    assert!(stages.contains(&(InstallStageId::Keyboard, StageStatus::Done)));
 }
 
 #[test]

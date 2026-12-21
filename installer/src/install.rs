@@ -7,6 +7,8 @@ use crate::constants::{
     LAUNCHER_PACKAGE, LAUNCHER_PERMISSIONS, MIN_SDK,
 };
 use crate::util::format_bytes;
+use std::thread;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum InstallStageId {
@@ -638,7 +640,7 @@ pub fn describe_install_failure(output: &str) -> String {
     }
 }
 
-fn command_looks_failed(output: &str) -> bool {
+pub fn command_looks_failed(output: &str) -> bool {
     let lower = output.to_lowercase();
     if lower.contains("exception occurred")
         || lower.contains("securityexception")
@@ -646,6 +648,7 @@ fn command_looks_failed(output: &str) -> bool {
         || lower.contains("unable to resolve")
         || lower.contains("not found")
         || lower.contains("permission denial")
+        || lower.contains("unknown input method")
     {
         return true;
     }
@@ -655,6 +658,33 @@ fn command_looks_failed(output: &str) -> bool {
             || trimmed.starts_with("error")
             || trimmed.starts_with("failure")
     })
+}
+
+const IME_RETRY_ATTEMPTS: usize = 10;
+const IME_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+fn is_unknown_input_method(output: &str) -> bool {
+    output.to_lowercase().contains("unknown input method")
+}
+
+/// Runs an `ime` shell command, retrying briefly while InputMethodManagerService
+/// hasn't picked up the newly installed keyboard package yet (Android 11 updates
+/// its IME list asynchronously after the package-added broadcast).
+fn shell_with_ime_retry<T: AdbTransport + ?Sized>(
+    adb: &mut T,
+    command: &str,
+) -> (usize, Result<String, AdbError>) {
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let result = adb.shell(command);
+        let should_retry = attempts < IME_RETRY_ATTEMPTS
+            && matches!(&result, Ok(output) if is_unknown_input_method(output));
+        if !should_retry {
+            return (attempts, result);
+        }
+        thread::sleep(IME_RETRY_DELAY);
+    }
 }
 
 pub fn install_lunar<T: AdbTransport + ?Sized>(
@@ -1004,13 +1034,23 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
                 }
             }
 
-            let enable_result = adb.shell(&format!("ime enable {IME_ID}"));
-            if let Ok(output) = &enable_result {
-                if command_looks_failed(output) {
-                    on_log(&format!("ime enable: {}", output.trim()));
+            let (enable_attempts, enable_result) =
+                shell_with_ime_retry(adb, &format!("ime enable {IME_ID}"));
+            match &enable_result {
+                Ok(output) => {
+                    if command_looks_failed(output) {
+                        on_log(&format!("ime enable: {}", output.trim()));
+                    } else if enable_attempts > 1 {
+                        on_log(&format!(
+                            "ime enable succeeded after {enable_attempts} attempts"
+                        ));
+                    }
                 }
+                Err(error) => on_log(&format!("ime enable: {error}")),
             }
-            match adb.shell(&format!("ime set {IME_ID}")) {
+            let (_set_attempts, set_result) =
+                shell_with_ime_retry(adb, &format!("ime set {IME_ID}"));
+            match set_result {
                 Err(error) => {
                     let warning = "Lunar Launcher was installed, but enabling Lunar Keyboard failed. Select it in Settings → Device Preferences → Keyboard on your TV box.".to_string();
                     warnings.push(warning);
@@ -1022,36 +1062,46 @@ pub fn install_lunar<T: AdbTransport + ?Sized>(
                     );
                 }
                 Ok(set_text) => {
-                    let current = adb
-                        .shell("settings get secure default_input_method")
-                        .unwrap_or_default();
-                    let ok = current.contains(KEYBOARD_PACKAGE);
-                    report.keyboard.ok = ok;
-                    report.keyboard.detail = Some(if current.trim().is_empty() {
-                        set_text.trim().to_string()
+                    let set_display = if set_text.trim().is_empty() {
+                        "(no output)"
                     } else {
-                        current.trim().to_string()
-                    });
-                    on_log(&format!(
-                        "ime set: {}",
-                        if set_text.trim().is_empty() {
-                            "(no output)"
-                        } else {
-                            set_text.trim()
-                        }
-                    ));
-                    if ok {
-                        on_stage(
-                            InstallStageId::Keyboard,
-                            StageUpdate::done(Some("Lunar Keyboard".to_string())),
-                        );
-                    } else {
-                        let warning = "Lunar Launcher was installed, but Lunar Keyboard wasn't confirmed as active. Select it in Settings → Device Preferences → Keyboard on your TV box.".to_string();
+                        set_text.trim()
+                    };
+                    if command_looks_failed(&set_text) {
+                        on_log(&format!("ime set: {set_display}"));
+                        let warning = "Lunar Launcher was installed, but enabling Lunar Keyboard failed. Select it in Settings → Device Preferences → Keyboard on your TV box.".to_string();
                         warnings.push(warning);
+                        report.keyboard.ok = false;
+                        report.keyboard.detail = Some(set_display.to_string());
                         on_stage(
                             InstallStageId::Keyboard,
                             StageUpdate::warning(Some("Enable on TV box".to_string())),
                         );
+                    } else {
+                        let current = adb
+                            .shell("settings get secure default_input_method")
+                            .unwrap_or_default();
+                        let ok = current.contains(KEYBOARD_PACKAGE);
+                        report.keyboard.ok = ok;
+                        report.keyboard.detail = Some(if current.trim().is_empty() {
+                            set_text.trim().to_string()
+                        } else {
+                            current.trim().to_string()
+                        });
+                        on_log(&format!("ime set: {set_display}"));
+                        if ok {
+                            on_stage(
+                                InstallStageId::Keyboard,
+                                StageUpdate::done(Some("Lunar Keyboard".to_string())),
+                            );
+                        } else {
+                            let warning = "Lunar Launcher was installed, but Lunar Keyboard wasn't confirmed as active. Select it in Settings → Device Preferences → Keyboard on your TV box.".to_string();
+                            warnings.push(warning);
+                            on_stage(
+                                InstallStageId::Keyboard,
+                                StageUpdate::warning(Some("Enable on TV box".to_string())),
+                            );
+                        }
                     }
                 }
             }
